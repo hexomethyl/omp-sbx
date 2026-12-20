@@ -1,0 +1,13 @@
+{
+  "id": "cynos",
+  "upstreamHost": "api.cynos.averlon.ai",
+  "routes": [
+    { "method": "POST", "path": "/v1/chat/completions" },
+    { "method": "GET", "path": "/v1/models" }
+  ],
+  "healthPath": "/v1/models",
+  "authStyle": "bearer",
+  "agentBasePath": "/v1",
+  "defaultModel": "cynos/vllm/cynos/deepseek-v4.1-flash-1214-abliterated-rl",
+  "keyPrefix": "sk-cy-"
+}

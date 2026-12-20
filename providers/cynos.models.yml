@@ -1,0 +1,29 @@
+providers:
+  cynos:
+    baseUrl: {{BASE_URL}}
+    api: openai-completions
+    apiKey: OMP_SBX_PROXY_TOKEN
+    discovery:
+      type: openai-models-list
+    models:
+      - id: vllm/cynos/deepseek-v4.1-flash-1214-abliterated-rl
+        name: DeepSeek V4.1 Flash 1214 abliterated RL (Cynos)
+        reasoning: true
+        input: [text]
+        contextWindow: 1000000
+        maxTokens: 384000
+        tokenizer: deepseek-v3
+      - id: vllm/cynos/deepseek-v4.1-flash-1017-abliterated-rl
+        name: DeepSeek V4.1 Flash 1017 abliterated RL (Cynos)
+        reasoning: true
+        input: [text]
+        contextWindow: 1000000
+        maxTokens: 384000
+        tokenizer: deepseek-v3
+      - id: z-ai/glm-5.3
+        name: GLM-5.3 (Cynos)
+        reasoning: true
+        input: [text]
+        contextWindow: 1000000
+        maxTokens: 131072
+        tokenizer: glm5

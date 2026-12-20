@@ -1,0 +1,5 @@
+startup:
+  setupWizard: false
+  checkUpdate: false
+update:
+  auto: false

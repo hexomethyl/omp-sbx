@@ -1,0 +1,7 @@
+# omp-sbx scope: the only addresses the agent can reach (besides the model gateway).
+# One entry per line: an IPv4 address, an IPv4 CIDR, or a hostname.
+# Hostnames are resolved on the host at run start and pinned for the run.
+# IPv6 is not supported. The sandbox host itself is never reachable.
+# '#' starts a comment; blank lines are ignored.
+#
+# 10.10.20.0/24
