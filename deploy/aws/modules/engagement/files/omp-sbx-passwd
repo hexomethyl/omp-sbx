@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Sets omp's password (needed for sudo, as on a workstation) and keeps its hash
+# on the data volume so it survives Spot relaunches. Run as root.
+set -euo pipefail
+set -a
+# shellcheck source=/dev/null
+. /etc/omp-sbx-aws.env
+set +a
+
+umask 077
+passwd omp
+getent shadow omp | cut -d: -f2 >/data/.state/omp.hash
+chmod 600 /data/.state/omp.hash
+echo "password stored; it is restored on relaunch"

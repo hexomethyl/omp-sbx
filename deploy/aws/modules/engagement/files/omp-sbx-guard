@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Drains runs before the instance goes away: Spot interruption notice or ASG
+# scale-in (stop, idle). Stops omp-sbx gracefully so its normal teardown runs,
+# syncs to S3, then releases the ASG lifecycle hook.
+set -euo pipefail
+set -a
+# shellcheck source=/dev/null
+. /etc/omp-sbx-aws.env
+set +a
+
+IMDS=http://169.254.169.254/latest
+
+imds() {
+	local token
+	token=$(curl -fsS -m 2 -X PUT "$IMDS/api/token" -H 'X-aws-ec2-metadata-token-ttl-seconds: 60') || return 1
+	curl -fsS -m 2 -H "X-aws-ec2-metadata-token: $token" "$IMDS/meta-data/$1"
+}
+
+drain() {
+	logger -t omp-sbx-guard "draining: $1"
+	# omp-sbx stops the agent (SIGTERM, SIGKILL after 10 s) and tears down:
+	# proxy.log copy, meta.json ended_at, raw-net ownership repair.
+	pkill -TERM -x omp-sbx || true
+	for ((i = 0; i < 75; i++)); do
+		pgrep -x omp-sbx >/dev/null || break
+		sleep 1
+	done
+	/usr/local/sbin/omp-sbx-sync || logger -t omp-sbx-guard "final sync failed"
+	sync
+}
+
+iid=$(imds instance-id)
+drained=0
+while :; do
+	state=$(imds autoscaling/target-lifecycle-state 2>/dev/null || true)
+	if ((drained == 0)); then
+		reason=
+		if imds spot/instance-action >/dev/null 2>&1; then
+			reason="spot interruption"
+		elif [ "$state" = Terminated ]; then
+			reason="auto scaling scale-in"
+		fi
+		if [ -n "$reason" ]; then
+			drain "$reason"
+			drained=1
+		fi
+	fi
+	if ((drained == 1)) && [ "$state" = Terminated ]; then
+		/snap/bin/aws autoscaling complete-lifecycle-action --lifecycle-hook-name drain \
+			--auto-scaling-group-name "$ASG_NAME" --instance-id "$iid" --lifecycle-action-result CONTINUE ||
+			logger -t omp-sbx-guard "complete-lifecycle-action failed; hook times out in 300 s"
+		exec sleep infinity
+	fi
+	sleep 5
+done

@@ -1,0 +1,6 @@
+budget_email = "john.smith@email.com"
+
+engagements = {
+  pilot = {}
+  # arm-trial = { arch = "arm64" }
+}

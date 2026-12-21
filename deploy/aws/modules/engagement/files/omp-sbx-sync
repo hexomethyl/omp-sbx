@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Copies the engagement tree to S3. Runs the upload as omp, so it reads only
+# what the operator can read, and never follows agent-written symlinks.
+set -euo pipefail
+set -a
+# shellcheck source=/dev/null
+. /etc/omp-sbx-aws.env
+set +a
+
+src=/data/home/omp/engagements
+[ -d "$src" ] || exit 0
+
+# Wait rather than skip: the guard's final sync must not be dropped because a
+# timer sync is still running.
+exec 9>/run/omp-sbx-sync.lock
+flock -w 240 9
+
+runuser -u omp -- /snap/bin/aws s3 sync "$src" "s3://$BUCKET/engagements/$ENGAGEMENT/" \
+	--no-follow-symlinks --only-show-errors

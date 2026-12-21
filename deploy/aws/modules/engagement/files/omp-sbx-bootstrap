@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# First-boot provisioning (cloud-init runcmd, root). Installs the prerequisites
+# the local omp-sbx documents, mounts the persistent data volume and creates
+# the operator account. It never configures omp-sbx itself: `omp-sbx setup`,
+# run by the operator with their sudo password, owns daemon.json, the runsc-sbx
+# runtime and the root helper, exactly as on a workstation.
+set -euo pipefail
+set -a
+# shellcheck source=/dev/null
+. /etc/omp-sbx-aws.env
+set +a
+exec > >(tee -a /var/log/omp-sbx-bootstrap.log) 2>&1
+
+export DEBIAN_FRONTEND=noninteractive
+AWS=/snap/bin/aws
+OMP_ID=2000
+OMP_HOME=/data/home/omp
+IMDS=http://169.254.169.254/latest
+
+# 1. Base packages and the AWS CLI (Ubuntu 24.04 ships no apt awscli).
+apt-get update
+apt-get install -y ca-certificates curl gnupg jq tmux make git
+snap wait system seed.loaded
+snap list aws-cli >/dev/null 2>&1 || snap install aws-cli --classic
+
+arch=$(dpkg --print-architecture)
+case "$arch" in
+amd64 | arm64) ;;
+*)
+	echo "unsupported architecture $arch"
+	exit 1
+	;;
+esac
+
+# 2. Docker CE. No daemon.json here: omp-sbx setup owns it.
+install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+chmod a+r /etc/apt/keyrings/docker.asc
+echo "deb [arch=$arch signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable" >/etc/apt/sources.list.d/docker.list
+
+# 3. gVisor.
+curl -fsSL https://gvisor.dev/archive.key | gpg --batch --yes --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg
+echo "deb [arch=$arch signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" >/etc/apt/sources.list.d/gvisor.list
+
+apt-get update
+apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin runsc
+
+# 4. Go, verified against the checksum go.dev publishes.
+file="go${GO_VERSION}.linux-${arch}.tar.gz"
+sum=$(curl -fsSL 'https://go.dev/dl/?mode=json&include=all' | jq -r --arg f "$file" '.[].files[] | select(.filename == $f).sha256' | head -n1)
+if [ -z "$sum" ]; then
+	echo "no checksum for $file"
+	exit 1
+fi
+curl -fsSL -o "/tmp/$file" "https://go.dev/dl/$file"
+echo "$sum  /tmp/$file" | sha256sum -c -
+rm -rf /usr/local/go
+tar -C /usr/local -xzf "/tmp/$file"
+rm -f "/tmp/$file"
+
+# 5. No SSH listener: access is SSM only, and doctor warns on host listeners.
+systemctl disable --now ssh.socket ssh.service
+
+# 6. Persistent data volume.
+token=$(curl -fsS -X PUT "$IMDS/api/token" -H 'X-aws-ec2-metadata-token-ttl-seconds: 300')
+iid=$(curl -fsS -H "X-aws-ec2-metadata-token: $token" "$IMDS/meta-data/instance-id")
+dev="/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_${VOLUME_ID//-/}"
+if [ ! -e "$dev" ]; then
+	# A terminating predecessor may still hold the volume.
+	for ((waited = 0; ; waited += 10)); do
+		state=$($AWS ec2 describe-volumes --volume-ids "$VOLUME_ID" --query 'Volumes[0].State' --output text)
+		[ "$state" = available ] && break
+		if ((waited >= 600)); then
+			echo "data volume $VOLUME_ID not available"
+			exit 1
+		fi
+		sleep 10
+	done
+	$AWS ec2 attach-volume --volume-id "$VOLUME_ID" --instance-id "$iid" --device /dev/sdf >/dev/null
+	for ((waited = 0; waited < 120; waited++)); do
+		[ -e "$dev" ] && break
+		sleep 1
+	done
+	if [ ! -e "$dev" ]; then
+		echo "data volume $VOLUME_ID did not appear at $dev"
+		exit 1
+	fi
+fi
+if ! blkid "$dev" >/dev/null; then
+	mkfs.ext4 -q -L omp-data "$dev"
+fi
+uuid=$(blkid -s UUID -o value "$dev")
+sed -i '\|[[:space:]]/data[[:space:]]|d' /etc/fstab
+echo "UUID=$uuid /data ext4 defaults,nofail 0 2" >>/etc/fstab
+mkdir -p /data
+mountpoint -q /data || mount /data
+
+# 7. Operator account. Fixed UID so files and image UID labels stay valid
+# across relaunches. "sudo" grants the stock password-required rule; no
+# NOPASSWD rule is ever added, so doctor's sudo check keeps its meaning.
+install -d -m 0755 /data/home
+# The snap AWS CLI refuses to run for users whose home is outside /home.
+snap set system homedirs=/data/home
+getent group omp >/dev/null || groupadd -g "$OMP_ID" omp
+if ! id omp >/dev/null 2>&1; then
+	if [ -d "$OMP_HOME" ]; then
+		useradd -u "$OMP_ID" -g "$OMP_ID" -G docker,sudo -d "$OMP_HOME" -s /bin/bash omp
+		chown "$OMP_ID:$OMP_ID" "$OMP_HOME"
+	else
+		useradd -m -u "$OMP_ID" -g "$OMP_ID" -G docker,sudo -d "$OMP_HOME" -s /bin/bash omp
+	fi
+fi
+install -d -m 0700 -o root -g root /data/.state
+if [ -s /data/.state/omp.hash ]; then
+	usermod -p "$(cat /data/.state/omp.hash)" omp
+fi
+wants="$OMP_HOME/.config/systemd/user/default.target.wants"
+for d in "$OMP_HOME/engagements" "$OMP_HOME/.config" "$OMP_HOME/.config/systemd" "$OMP_HOME/.config/systemd/user" "$wants"; do
+	install -d -o omp -g omp "$d"
+done
+ln -sfn /etc/systemd/user/omp-tmux.service "$wants/omp-tmux.service"
+chown -h omp:omp "$wants/omp-tmux.service"
+loginctl enable-linger omp
+
+# 8. Host services.
+systemctl daemon-reload
+systemctl enable --now omp-sbx-guard.service omp-sbx-sync.timer
+if ((IDLE_MINUTES > 0)); then
+	systemctl enable --now omp-sbx-idle.timer
+fi
+
+echo "omp-sbx bootstrap complete"

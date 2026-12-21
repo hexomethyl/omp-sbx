@@ -1,0 +1,6 @@
+[Unit]
+Description=omp-sbx idle auto-stop check
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/omp-sbx-idle

@@ -1,0 +1,11 @@
+[Unit]
+Description=omp operator tmux server
+
+[Service]
+Type=forking
+WorkingDirectory=%h
+ExecStart=/usr/bin/tmux new-session -d -s omp
+ExecStop=/usr/bin/tmux kill-server
+
+[Install]
+WantedBy=default.target

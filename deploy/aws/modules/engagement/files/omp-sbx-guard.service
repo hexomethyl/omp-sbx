@@ -1,0 +1,13 @@
+[Unit]
+Description=omp-sbx drain on Spot interruption or scale-in
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/omp-sbx-guard
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

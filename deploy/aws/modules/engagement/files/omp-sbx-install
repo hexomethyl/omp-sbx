@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Installs omp-sbx from the uploaded source and runs its normal local setup.
+# Rerun after every Spot relaunch: the root volume (helper, daemon.json,
+# images) is fresh, while /data persists.
+set -euo pipefail
+set -a
+# shellcheck source=/dev/null
+. /etc/omp-sbx-aws.env
+set +a
+
+if [ "$(id -u)" != 2000 ]; then
+	echo "run omp-sbx-install as omp" >&2
+	exit 1
+fi
+export PATH="/usr/local/go/bin:$PATH"
+cd "$HOME"
+
+if ! /snap/bin/aws s3 cp "s3://$BUCKET/source/omp-sbx.tar.gz" "$HOME/omp-sbx.tar.gz" --only-show-errors; then
+	echo "no source uploaded; run omp-aws push-source locally" >&2
+	exit 1
+fi
+rm -rf "$HOME/omp-sbx.new"
+mkdir "$HOME/omp-sbx.new"
+tar -xzf "$HOME/omp-sbx.tar.gz" -C "$HOME/omp-sbx.new"
+rm -rf "$HOME/omp-sbx"
+mv "$HOME/omp-sbx.new" "$HOME/omp-sbx"
+
+cd "$HOME/omp-sbx"
+make build
+bin/omp-sbx setup
+bin/omp-sbx build
+
+cat <<NEXT
+
+omp-sbx installed. Next:
+  cd ~/omp-sbx
+  bin/omp-sbx key set <provider>
+  bin/omp-sbx doctor
+  bin/omp-sbx new ~/engagements/$ENGAGEMENT
+NEXT

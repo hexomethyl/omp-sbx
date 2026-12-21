@@ -1,0 +1,8 @@
+[Unit]
+Description=omp-sbx engagement sync to S3
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/omp-sbx-sync

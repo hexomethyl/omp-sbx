@@ -57,6 +57,8 @@ For a single host, compare a public IP/EIP against NAT Gateway rather than assum
 5. Run one engagement per instance with `--raw-net` tested separately; do not reuse `/work` across clients.
 6. Use Spot with capacity-optimized allocation across several Graviton instance types; fall back to on-demand for critical long runs.
 
+[`deploy/aws/`](deploy/aws/README.md) implements this as Terraform (x86_64 by default, arm64 per engagement). It provisions only the host and leaves every isolation control to the unmodified local `omp-sbx`.
+
 ## Validation checklist
 
 - [ ] `make build` on arm64 produces both binaries.

@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Scales the engagement's ASG to 0 after IDLE_MINUTES without an SSM session,
+# an omp-sbx process or a make build. The lifecycle hook and omp-sbx-guard
+# then drain and sync.
+set -euo pipefail
+set -a
+# shellcheck source=/dev/null
+. /etc/omp-sbx-aws.env
+set +a
+
+((IDLE_MINUTES > 0)) || exit 0
+since_file=/run/omp-sbx-idle-since
+
+if pgrep -f ssm-session-worker >/dev/null || pgrep -x omp-sbx >/dev/null || pgrep -u omp -x make >/dev/null; then
+	rm -f "$since_file"
+	exit 0
+fi
+
+now=$(date +%s)
+if [ ! -s "$since_file" ]; then
+	echo "$now" >"$since_file"
+	exit 0
+fi
+since=$(cat "$since_file")
+if ((now - since >= IDLE_MINUTES * 60)); then
+	logger -t omp-sbx-idle "idle ${IDLE_MINUTES}m, scaling to 0"
+	/snap/bin/aws autoscaling set-desired-capacity --auto-scaling-group-name "$ASG_NAME" --desired-capacity 0
+fi
