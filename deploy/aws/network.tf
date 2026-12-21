@@ -41,7 +41,8 @@ resource "aws_route_table_association" "public" {
   route_table_id = aws_route_table.public.id
 }
 
-# Free gateway endpoint: S3 traffic stays off the internet path.
+# Free gateway endpoint: S3 traffic stays off the internet path, and it is the
+# bucket's access boundary for host roles (storage.tf denies them elsewhere).
 resource "aws_vpc_endpoint" "s3" {
   vpc_id            = aws_vpc.main.id
   service_name      = "com.amazonaws.${var.region}.s3"

@@ -3,4 +3,5 @@ budget_email = "john.smith@email.com"
 engagements = {
   pilot = {}
   # arm-trial = { arch = "arm64" }
+  # keep = { final_snapshot = true }  # snapshot /data (engagement data + omp password hash) on removal
 }

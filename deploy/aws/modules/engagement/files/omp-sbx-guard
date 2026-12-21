@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Drains runs before the instance goes away: Spot interruption notice or ASG
 # scale-in (stop, idle). Stops omp-sbx gracefully so its normal teardown runs,
-# syncs to S3, then releases the ASG lifecycle hook.
+# syncs to S3 (with retries), flushes host logs to CloudWatch, then releases
+# the ASG lifecycle hook.
 set -euo pipefail
 set -a
 # shellcheck source=/dev/null
@@ -25,8 +26,21 @@ drain() {
 		pgrep -x omp-sbx >/dev/null || break
 		sleep 1
 	done
-	/usr/local/sbin/omp-sbx-sync || logger -t omp-sbx-guard "final sync failed"
+	local attempt
+	for attempt in 1 2 3; do
+		if /usr/local/sbin/omp-sbx-sync; then
+			logger -t omp-sbx-guard "final sync done"
+			break
+		fi
+		if ((attempt == 3)); then
+			logger -t omp-sbx-guard "FINAL SYNC FAILED after 3 attempts; unsynced data remains on data volume $VOLUME_ID"
+		else
+			logger -t omp-sbx-guard "final sync attempt $attempt failed; retrying"
+			sleep 5
+		fi
+	done
 	sync
+	/usr/local/sbin/omp-sbx-logship || logger -t omp-sbx-guard "final log shipping failed"
 }
 
 iid=$(imds instance-id)
@@ -46,7 +60,7 @@ while :; do
 		fi
 	fi
 	if ((drained == 1)) && [ "$state" = Terminated ]; then
-		/snap/bin/aws autoscaling complete-lifecycle-action --lifecycle-hook-name drain \
+		/usr/local/bin/aws autoscaling complete-lifecycle-action --lifecycle-hook-name drain \
 			--auto-scaling-group-name "$ASG_NAME" --instance-id "$iid" --lifecycle-action-result CONTINUE ||
 			logger -t omp-sbx-guard "complete-lifecycle-action failed; hook times out in 300 s"
 		exec sleep infinity

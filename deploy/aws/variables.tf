@@ -32,10 +32,21 @@ variable "budget_email" {
   default     = ""
 }
 
-variable "go_version" {
-  description = "Go toolchain installed on each host; must satisfy go.mod."
-  type        = string
-  default     = "1.27.5"
+variable "log_retention_days" {
+  description = "Retention of the /omp-sbx/sessions and /omp-sbx/host CloudWatch log groups."
+  type        = number
+  default     = 365
+
+  validation {
+    condition     = contains([1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653], var.log_retention_days)
+    error_message = "log_retention_days must be a CloudWatch Logs retention value."
+  }
+}
+
+variable "operator_require_mfa" {
+  description = "Require aws:MultiFactorAuthPresent in the operator policy. Set false for IAM Identity Center/federated sessions, which do not carry that key; enforce MFA at the IdP instead."
+  type        = bool
+  default     = true
 }
 
 variable "engagements" {
@@ -48,6 +59,7 @@ variable "engagements" {
     data_volume_gb    = optional(number, 50)
     root_volume_gb    = optional(number, 40)
     idle_stop_minutes = optional(number, 60)
+    final_snapshot    = optional(bool, false)
   }))
   default = {}
 

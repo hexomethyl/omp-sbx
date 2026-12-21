@@ -62,6 +62,19 @@ variable "account_id" {
   type = string
 }
 
-variable "go_version" {
+variable "final_snapshot" {
+  description = "Snapshot the data volume when the engagement is removed."
+  type        = bool
+}
+
+variable "session_log_group_arn" {
+  type = string
+}
+
+variable "host_log_group_arn" {
+  type = string
+}
+
+variable "host_log_group_name" {
   type = string
 }

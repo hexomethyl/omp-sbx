@@ -24,5 +24,5 @@ fi
 since=$(cat "$since_file")
 if ((now - since >= IDLE_MINUTES * 60)); then
 	logger -t omp-sbx-idle "idle ${IDLE_MINUTES}m, scaling to 0"
-	/snap/bin/aws autoscaling set-desired-capacity --auto-scaling-group-name "$ASG_NAME" --desired-capacity 0
+	/usr/local/bin/aws autoscaling set-desired-capacity --auto-scaling-group-name "$ASG_NAME" --desired-capacity 0
 fi

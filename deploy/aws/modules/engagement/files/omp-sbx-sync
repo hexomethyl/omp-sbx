@@ -1,19 +1,38 @@
 #!/usr/bin/env bash
-# Copies the engagement tree to S3. Runs the upload as omp, so it reads only
-# what the operator can read, and never follows agent-written symlinks.
+# Copies this engagement's tree to S3 as omp, using the instance role only.
+# The agent can write symlinks anywhere under the tree and swap files for them
+# while an upload runs. --no-follow-symlinks only skips links that exist when
+# the CLI lists a directory. So the upload reads a private, read-only,
+# nosymfollow bind mount of the tree: the kernel refuses to traverse any
+# symlink on it (ELOOP), whenever the symlink appears.
 set -euo pipefail
 set -a
 # shellcheck source=/dev/null
 . /etc/omp-sbx-aws.env
 set +a
 
-src=/data/home/omp/engagements
-[ -d "$src" ] || exit 0
+# /data and /data/engagements are not writable by the agent (it sees only
+# runs/<id>/{work,logs} or work), so resolving $src itself is safe.
+src=/data/engagements/$ENGAGEMENT
+if [ ! -d "$src" ] || [ -L "$src" ]; then
+	echo "no engagement directory $src; nothing synced (create it with: omp-sbx new ~/engagements/$ENGAGEMENT)"
+	exit 0
+fi
 
 # Wait rather than skip: the guard's final sync must not be dropped because a
 # timer sync is still running.
 exec 9>/run/omp-sbx-sync.lock
 flock -w 240 9
 
-runuser -u omp -- /snap/bin/aws s3 sync "$src" "s3://$BUCKET/engagements/$ENGAGEMENT/" \
-	--no-follow-symlinks --only-show-errors
+view=/run/omp-sbx-sync/view
+install -d -m 0755 "$view"
+# env -i drops inherited AWS_* settings and HOME. The /dev/null config files
+# stop a ~/.aws written by anyone from replacing the instance role.
+# shellcheck disable=SC2016 # expanded by the inner shell
+unshare --mount --propagation private -- bash -euc '
+	mount --bind "$1" "$2"
+	mount -o remount,bind,ro,nosymfollow "$2"
+	exec runuser -u omp -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/nonexistent \
+		AWS_REGION="$AWS_REGION" AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null \
+		aws s3 sync "$2" "s3://$BUCKET/engagements/$ENGAGEMENT/" --no-follow-symlinks --only-show-errors
+' omp-sbx-sync "$src" "$view"

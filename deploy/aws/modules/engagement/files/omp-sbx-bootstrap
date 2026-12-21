@@ -1,59 +1,102 @@
 #!/usr/bin/env bash
 # First-boot provisioning (cloud-init runcmd, root). Installs the prerequisites
-# the local omp-sbx documents, mounts the persistent data volume and creates
-# the operator account. It never configures omp-sbx itself: `omp-sbx setup`,
-# run by the operator with their sudo password, owns daemon.json, the runsc-sbx
+# the local omp-sbx documents from pinned, verified sources, starts shipping
+# host logs to CloudWatch, mounts the persistent data volume and creates the
+# operator account. It never configures omp-sbx itself: `omp-sbx setup`, run by
+# the operator with their sudo password, owns daemon.json, the runsc-sbx
 # runtime and the root helper, exactly as on a workstation.
 set -euo pipefail
 set -a
 # shellcheck source=/dev/null
 . /etc/omp-sbx-aws.env
 set +a
-exec > >(tee -a /var/log/omp-sbx-bootstrap.log) 2>&1
+exec > >(tee -a /var/log/omp-sbx-bootstrap.log | logger -t omp-sbx-bootstrap) 2>&1
+
+# Pinned toolchain. Change a version only together with its checksums.
+AWSCLI_VERSION=2.44.5
+AWSCLI_SHA256_X86_64=3a82acac31f98f4d89e09ac9d2ced10ec21a1092608d433f5b4949bac2688aa5
+AWSCLI_SHA256_AARCH64=6b06897de683ac09777eb96f8b1a5834fbf16a814f9a81dee23ba9960f43702b
+GO_VERSION=1.27.5
+GO_SHA256_AMD64=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
+GO_SHA256_ARM64=6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb
+DOCKER_VERSION=5:29.10.2-1~ubuntu.24.04~noble
+CONTAINERD_VERSION=2.4.3-1~ubuntu.24.04~noble
+BUILDX_VERSION=0.39.1-1~ubuntu.24.04~noble
+GVISOR_RELEASE=20261221
+DOCKER_KEY_FPR=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+GVISOR_KEY_FPR=6F1DF85E3A71C24918E727D56FC6D554E32BD943
 
 export DEBIAN_FRONTEND=noninteractive
-AWS=/snap/bin/aws
+AWS=/usr/local/bin/aws
 OMP_ID=2000
-OMP_HOME=/data/home/omp
+OMP_HOME=/home/omp
+ENG_DATA=/data/engagements
 IMDS=http://169.254.169.254/latest
-
-# 1. Base packages and the AWS CLI (Ubuntu 24.04 ships no apt awscli).
-apt-get update
-apt-get install -y ca-certificates curl gnupg jq tmux make git
-snap wait system seed.loaded
-snap list aws-cli >/dev/null 2>&1 || snap install aws-cli --classic
 
 arch=$(dpkg --print-architecture)
 case "$arch" in
-amd64 | arm64) ;;
+amd64) cli_arch=x86_64 cli_sum=$AWSCLI_SHA256_X86_64 go_sum=$GO_SHA256_AMD64 ;;
+arm64) cli_arch=aarch64 cli_sum=$AWSCLI_SHA256_AARCH64 go_sum=$GO_SHA256_ARM64 ;;
 *)
 	echo "unsupported architecture $arch"
 	exit 1
 	;;
 esac
 
-# 2. Docker CE. No daemon.json here: omp-sbx setup owns it.
-install -d -m 0755 /etc/apt/keyrings
-curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
-chmod a+r /etc/apt/keyrings/docker.asc
-echo "deb [arch=$arch signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable" >/etc/apt/sources.list.d/docker.list
+# fetch <url> <sha256> <dest>
+fetch() {
+	curl -fsSL -o "$3" "$1"
+	echo "$2  $3" | sha256sum -c -
+}
 
-# 3. gVisor.
-curl -fsSL https://gvisor.dev/archive.key | gpg --batch --yes --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg
-echo "deb [arch=$arch signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" >/etc/apt/sources.list.d/gvisor.list
+# repo_key <url> <fingerprint> <keyring>: accepts the key only if its sole
+# primary key has the pinned fingerprint.
+repo_key() {
+	local tmp fprs
+	tmp=$(mktemp -d)
+	curl -fsSL -o "$tmp/key" "$1"
+	fprs=$(GNUPGHOME=$tmp gpg --batch --show-keys --with-colons "$tmp/key" |
+		awk -F: '$1 == "pub" {p = 1; next} $1 == "fpr" && p {print $10; p = 0}')
+	if [ "$fprs" != "$2" ]; then
+		echo "unexpected signing key from $1: $fprs"
+		exit 1
+	fi
+	GNUPGHOME=$tmp gpg --batch --yes --dearmor -o "$3" "$tmp/key"
+	chmod 0644 "$3"
+	rm -rf "$tmp"
+}
+
+# 1. Base packages come from the Ubuntu archive, signed by the AMI's keyring.
+# They are unpinned on purpose so security updates apply. The AWS CLI is the
+# pinned official v2 bundle, not the auto-refreshing classic snap.
+apt-get update
+apt-get install -y ca-certificates curl gnupg jq tmux make git unzip
+fetch "https://awscli.amazonaws.com/awscli-exe-linux-${cli_arch}-${AWSCLI_VERSION}.zip" "$cli_sum" /tmp/awscli.zip
+rm -rf /tmp/awscli
+unzip -q /tmp/awscli.zip -d /tmp/awscli
+/tmp/awscli/aws/install --bin-dir /usr/local/bin --install-dir /usr/local/aws-cli --update
+rm -rf /tmp/awscli /tmp/awscli.zip
+
+# Ship this log and the host services' journal off the host from here on.
+systemctl daemon-reload
+systemctl enable --now omp-sbx-logship.timer
+
+# 2. Docker CE, pinned. No daemon.json here: omp-sbx setup owns it.
+install -d -m 0755 /etc/apt/keyrings
+repo_key https://download.docker.com/linux/ubuntu/gpg "$DOCKER_KEY_FPR" /etc/apt/keyrings/docker.gpg
+echo "deb [arch=$arch signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu noble stable" >/etc/apt/sources.list.d/docker.list
+
+# 3. gVisor from a dated release suite. apt cannot pin a point release.
+repo_key https://gvisor.dev/archive.key "$GVISOR_KEY_FPR" /usr/share/keyrings/gvisor-archive-keyring.gpg
+echo "deb [arch=$arch signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases $GVISOR_RELEASE main" >/etc/apt/sources.list.d/gvisor.list
 
 apt-get update
-apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin runsc
+apt-get install -y "docker-ce=$DOCKER_VERSION" "docker-ce-cli=$DOCKER_VERSION" \
+	"containerd.io=$CONTAINERD_VERSION" "docker-buildx-plugin=$BUILDX_VERSION" runsc
 
-# 4. Go, verified against the checksum go.dev publishes.
+# 4. Go, checked against the checksum pinned above.
 file="go${GO_VERSION}.linux-${arch}.tar.gz"
-sum=$(curl -fsSL 'https://go.dev/dl/?mode=json&include=all' | jq -r --arg f "$file" '.[].files[] | select(.filename == $f).sha256' | head -n1)
-if [ -z "$sum" ]; then
-	echo "no checksum for $file"
-	exit 1
-fi
-curl -fsSL -o "/tmp/$file" "https://go.dev/dl/$file"
-echo "$sum  /tmp/$file" | sha256sum -c -
+fetch "https://go.dev/dl/$file" "$go_sum" "/tmp/$file"
 rm -rf /usr/local/go
 tar -C /usr/local -xzf "/tmp/$file"
 rm -f "/tmp/$file"
@@ -68,15 +111,13 @@ dev="/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_${VOLUME_ID//-/}"
 if [ ! -e "$dev" ]; then
 	# A terminating predecessor may still hold the volume.
 	for ((waited = 0; ; waited += 10)); do
-		state=$($AWS ec2 describe-volumes --volume-ids "$VOLUME_ID" --query 'Volumes[0].State' --output text)
-		[ "$state" = available ] && break
+		$AWS ec2 attach-volume --volume-id "$VOLUME_ID" --instance-id "$iid" --device /dev/sdf >/dev/null && break
 		if ((waited >= 600)); then
-			echo "data volume $VOLUME_ID not available"
+			echo "could not attach data volume $VOLUME_ID"
 			exit 1
 		fi
 		sleep 10
 	done
-	$AWS ec2 attach-volume --volume-id "$VOLUME_ID" --instance-id "$iid" --device /dev/sdf >/dev/null
 	for ((waited = 0; waited < 120; waited++)); do
 		[ -e "$dev" ] && break
 		sleep 1
@@ -95,31 +136,35 @@ echo "UUID=$uuid /data ext4 defaults,nofail 0 2" >>/etc/fstab
 mkdir -p /data
 mountpoint -q /data || mount /data
 
-# 7. Operator account. Fixed UID so files and image UID labels stay valid
-# across relaunches. "sudo" grants the stock password-required rule; no
-# NOPASSWD rule is ever added, so doctor's sudo check keeps its meaning.
-install -d -m 0755 /data/home
-# The snap AWS CLI refuses to run for users whose home is outside /home.
-snap set system homedirs=/data/home
-getent group omp >/dev/null || groupadd -g "$OMP_ID" omp
-if ! id omp >/dev/null 2>&1; then
-	if [ -d "$OMP_HOME" ]; then
-		useradd -u "$OMP_ID" -g "$OMP_ID" -G docker,sudo -d "$OMP_HOME" -s /bin/bash omp
-		chown "$OMP_ID:$OMP_ID" "$OMP_HOME"
-	else
-		useradd -m -u "$OMP_ID" -g "$OMP_ID" -G docker,sudo -d "$OMP_HOME" -s /bin/bash omp
-	fi
-fi
+# 7. Operator account. /data holds only engagement data and omp's password
+# hash. The home is on the root volume, so dotfiles, user units and the omp-sbx
+# key store never survive a relaunch or reach a snapshot. Fixed UID so files
+# and image UID labels stay valid across relaunches. "sudo" grants the stock
+# password-required rule; no NOPASSWD rule is ever added.
 install -d -m 0700 -o root -g root /data/.state
+if [ -d /data/home ]; then
+	legacy=/data/.state/legacy-home-$(date +%Y%m%d%H%M%S)
+	if [ -d /data/home/omp/engagements ] && [ ! -e "$ENG_DATA" ]; then
+		mv /data/home/omp/engagements "$ENG_DATA"
+		echo "migrated /data/home/omp/engagements to $ENG_DATA"
+	elif [ -d /data/home/omp/engagements ]; then
+		echo "both $ENG_DATA and /data/home/omp/engagements exist; the old tree stays in $legacy/omp/engagements"
+	fi
+	mv /data/home "$legacy"
+	echo "moved the old persistent home to $legacy (root only). It holds the old provider key: review it, delete it and rotate the key"
+fi
+getent group omp >/dev/null || groupadd -g "$OMP_ID" omp
+id omp >/dev/null 2>&1 || useradd -m -u "$OMP_ID" -g "$OMP_ID" -G docker,sudo -d "$OMP_HOME" -s /bin/bash omp
 if [ -s /data/.state/omp.hash ]; then
 	usermod -p "$(cat /data/.state/omp.hash)" omp
 fi
-wants="$OMP_HOME/.config/systemd/user/default.target.wants"
-for d in "$OMP_HOME/engagements" "$OMP_HOME/.config" "$OMP_HOME/.config/systemd" "$OMP_HOME/.config/systemd/user" "$wants"; do
-	install -d -o omp -g omp "$d"
-done
-ln -sfn /etc/systemd/user/omp-tmux.service "$wants/omp-tmux.service"
-chown -h omp:omp "$wants/omp-tmux.service"
+install -d -o omp -g omp -m 0755 "$ENG_DATA" "$OMP_HOME/engagements"
+sed -i '\|[[:space:]]/home/omp/engagements[[:space:]]|d' /etc/fstab
+echo "$ENG_DATA $OMP_HOME/engagements none bind,nofail 0 0" >>/etc/fstab
+systemctl daemon-reload
+mountpoint -q "$OMP_HOME/engagements" || mount "$OMP_HOME/engagements"
+# Enabled root-side (/etc/systemd/user), not in omp's home.
+systemctl --global enable omp-tmux.service
 loginctl enable-linger omp
 
 # 8. Host services.

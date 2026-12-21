@@ -1,0 +1,8 @@
+[Unit]
+Description=omp-sbx host log shipping to CloudWatch
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/omp-sbx-logship

@@ -78,6 +78,32 @@ data "aws_iam_policy_document" "bucket" {
       values   = ["false"]
     }
   }
+
+  # Stolen host-role credentials cannot reach the bucket from outside the VPC.
+  # Operator principals carry no omp-sbx-host tag and are unaffected.
+  statement {
+    sid       = "DenyHostRolesOutsideVpcEndpoint"
+    effect    = "Deny"
+    actions   = ["s3:*"]
+    resources = [aws_s3_bucket.main.arn, "${aws_s3_bucket.main.arn}/*"]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:PrincipalTag/omp-sbx-host"
+      values   = ["true"]
+    }
+
+    condition {
+      test     = "StringNotEquals"
+      variable = "aws:SourceVpce"
+      values   = [aws_vpc_endpoint.s3.id]
+    }
+  }
 }
 
 resource "aws_s3_bucket_policy" "main" {

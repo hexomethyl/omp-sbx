@@ -10,6 +10,23 @@ output "session_document_name" {
   value = aws_ssm_document.operator.name
 }
 
+output "admin_session_document_name" {
+  value = aws_ssm_document.admin.name
+}
+
+output "operator_policy_arn" {
+  description = "Attach to operator principals."
+  value       = aws_iam_policy.operator.arn
+}
+
+output "session_log_group" {
+  value = aws_cloudwatch_log_group.sessions.name
+}
+
+output "host_log_group" {
+  value = aws_cloudwatch_log_group.host.name
+}
+
 output "engagements" {
   value = {
     for name, m in module.engagement : name => {

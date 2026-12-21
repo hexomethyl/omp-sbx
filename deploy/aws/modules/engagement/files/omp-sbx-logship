@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Ships the omp-sbx host services' and sudo's journal entries to CloudWatch
+# Logs (stream <engagement>/<instance-id>) so they outlive the root volume.
+# The instance role can only append to the group, not delete or rewrite it.
+set -euo pipefail
+set -a
+# shellcheck source=/dev/null
+. /etc/omp-sbx-aws.env
+set +a
+
+AWS=/usr/local/bin/aws
+IMDS=http://169.254.169.254/latest
+state=/var/lib/omp-sbx-logship
+
+exec 8>/run/omp-sbx-logship.lock
+flock -w 60 8
+install -d -m 0700 "$state"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+token=$(curl -fsS -m 2 -X PUT "$IMDS/api/token" -H 'X-aws-ec2-metadata-token-ttl-seconds: 60')
+iid=$(curl -fsS -m 2 -H "X-aws-ec2-metadata-token: $token" "$IMDS/meta-data/instance-id")
+stream="$ENGAGEMENT/$iid"
+
+if [ "$(cat "$state/stream" 2>/dev/null)" != "$stream" ]; then
+	if ! out=$($AWS logs create-log-stream --log-group-name "$HOST_LOG_GROUP" --log-stream-name "$stream" 2>&1) &&
+		! grep -q ResourceAlreadyExistsException <<<"$out"; then
+		echo "$out" >&2
+		exit 1
+	fi
+	echo "$stream" >"$state/stream"
+fi
+
+# The cursor advances only after every batch is accepted; a failed run resends.
+if [ -e "$state/cursor" ]; then cp "$state/cursor" "$tmp/cursor"; fi
+journalctl --no-pager -o json --cursor-file="$tmp/cursor" \
+	-t omp-sbx-bootstrap -t omp-sbx-guard -t omp-sbx-idle -t omp-sbx-sync -t omp-sbx-logship -t sudo |
+	jq -c '{timestamp: (.__REALTIME_TIMESTAMP | tonumber / 1000 | floor),
+		message: ((.SYSLOG_IDENTIFIER // "unknown") + ": " + ((.MESSAGE // "") | if type == "array" then implode else . end | .[0:8192]))}' >"$tmp/events"
+if [ -s "$tmp/events" ]; then
+	# PutLogEvents takes at most 1 MiB per call, in time order.
+	split -l 100 "$tmp/events" "$tmp/batch."
+	for f in "$tmp"/batch.*; do
+		jq -s 'sort_by(.timestamp)' "$f" >"$tmp/put.json"
+		$AWS logs put-log-events --log-group-name "$HOST_LOG_GROUP" --log-stream-name "$stream" \
+			--log-events "file://$tmp/put.json" >/dev/null
+	done
+fi
+if [ -s "$tmp/cursor" ]; then mv "$tmp/cursor" "$state/cursor"; fi

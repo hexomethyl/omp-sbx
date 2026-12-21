@@ -17,23 +17,26 @@ locals {
     VOLUME_ID=${aws_ebs_volume.data.id}
     ASG_NAME=${local.prefix}
     IDLE_MINUTES=${var.idle_stop_minutes}
-    GO_VERSION=${var.go_version}
+    HOST_LOG_GROUP=${var.host_log_group_name}
   EOT
 
   files = {
-    "/usr/local/sbin/omp-sbx-bootstrap"         = { src = "omp-sbx-bootstrap", mode = "0755" }
-    "/usr/local/sbin/omp-sbx-guard"             = { src = "omp-sbx-guard", mode = "0755" }
-    "/usr/local/sbin/omp-sbx-sync"              = { src = "omp-sbx-sync", mode = "0755" }
-    "/usr/local/sbin/omp-sbx-idle"              = { src = "omp-sbx-idle", mode = "0755" }
-    "/usr/local/sbin/omp-sbx-passwd"            = { src = "omp-sbx-passwd", mode = "0755" }
-    "/usr/local/bin/omp-sbx-install"            = { src = "omp-sbx-install", mode = "0755" }
-    "/etc/systemd/system/omp-sbx-guard.service" = { src = "omp-sbx-guard.service", mode = "0644" }
-    "/etc/systemd/system/omp-sbx-sync.service"  = { src = "omp-sbx-sync.service", mode = "0644" }
-    "/etc/systemd/system/omp-sbx-sync.timer"    = { src = "omp-sbx-sync.timer", mode = "0644" }
-    "/etc/systemd/system/omp-sbx-idle.service"  = { src = "omp-sbx-idle.service", mode = "0644" }
-    "/etc/systemd/system/omp-sbx-idle.timer"    = { src = "omp-sbx-idle.timer", mode = "0644" }
-    "/etc/systemd/user/omp-tmux.service"        = { src = "omp-tmux.service", mode = "0644" }
-    "/etc/profile.d/omp-sbx.sh"                 = { src = "profile.sh", mode = "0644" }
+    "/usr/local/sbin/omp-sbx-bootstrap"           = { src = "omp-sbx-bootstrap", mode = "0755" }
+    "/usr/local/sbin/omp-sbx-guard"               = { src = "omp-sbx-guard", mode = "0755" }
+    "/usr/local/sbin/omp-sbx-sync"                = { src = "omp-sbx-sync", mode = "0755" }
+    "/usr/local/sbin/omp-sbx-idle"                = { src = "omp-sbx-idle", mode = "0755" }
+    "/usr/local/sbin/omp-sbx-passwd"              = { src = "omp-sbx-passwd", mode = "0755" }
+    "/usr/local/bin/omp-sbx-install"              = { src = "omp-sbx-install", mode = "0755" }
+    "/etc/systemd/system/omp-sbx-guard.service"   = { src = "omp-sbx-guard.service", mode = "0644" }
+    "/etc/systemd/system/omp-sbx-sync.service"    = { src = "omp-sbx-sync.service", mode = "0644" }
+    "/etc/systemd/system/omp-sbx-sync.timer"      = { src = "omp-sbx-sync.timer", mode = "0644" }
+    "/etc/systemd/system/omp-sbx-idle.service"    = { src = "omp-sbx-idle.service", mode = "0644" }
+    "/etc/systemd/system/omp-sbx-idle.timer"      = { src = "omp-sbx-idle.timer", mode = "0644" }
+    "/usr/local/sbin/omp-sbx-logship"             = { src = "omp-sbx-logship", mode = "0755" }
+    "/etc/systemd/system/omp-sbx-logship.service" = { src = "omp-sbx-logship.service", mode = "0644" }
+    "/etc/systemd/system/omp-sbx-logship.timer"   = { src = "omp-sbx-logship.timer", mode = "0644" }
+    "/etc/systemd/user/omp-tmux.service"          = { src = "omp-tmux.service", mode = "0644" }
+    "/etc/profile.d/omp-sbx.sh"                   = { src = "profile.sh", mode = "0644" }
   }
 
   cloud_config = {
@@ -50,6 +53,8 @@ locals {
   }
 }
 
+# Trust anchor: Canonical's publication, fetched over the authenticated AWS API;
+# the resolved ID shows in every `terraform plan` launch-template diff.
 data "aws_ssm_parameter" "ami" {
   name = "/aws/service/canonical/ubuntu/server/24.04/stable/current/${local.ami_arch}/hvm/ebs-gp3/ami-id"
 }
@@ -60,7 +65,7 @@ resource "aws_ebs_volume" "data" {
   type              = "gp3"
   size              = var.data_volume_gb
   encrypted         = true
-  final_snapshot    = true
+  final_snapshot    = var.final_snapshot
 
   tags = merge(local.tag, { Name = "${local.prefix}-data" })
 

@@ -3,10 +3,6 @@ case ":$PATH:" in
 *:/usr/local/go/bin:*) ;;
 *) PATH="$PATH:/usr/local/go/bin" ;;
 esac
-case ":$PATH:" in
-*:/snap/bin:*) ;;
-*) PATH="$PATH:/snap/bin" ;;
-esac
 export PATH
 
 if [ "$(id -u)" = 2000 ]; then

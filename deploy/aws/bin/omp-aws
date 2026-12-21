@@ -4,18 +4,19 @@ set -euo pipefail
 
 TF_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 REPO="$(git -C "$TF_DIR" rev-parse --show-toplevel)"
-DOCUMENT=omp-sbx-operator
+OPERATOR_DOCUMENT=omp-sbx-operator
+ADMIN_DOCUMENT=omp-sbx-admin
 
 usage() {
 	cat >&2 <<USAGE
 usage: omp-aws <command> [args]
 
-  push-source             upload the repo HEAD to S3 for omp-sbx-install
+  push-source             upload the repo HEAD to S3 and print its checksum for omp-sbx-install
   start <eng>             start the engagement host (billable)
   stop <eng>              drain, sync to S3 and terminate the host
   status [eng]            show engagement hosts
   connect <eng>           operator shell (omp, tmux) via SSM
-  admin <eng>             admin shell (ssm-user, sudo) via SSM
+  admin <eng>             admin shell (ssm-user, passwordless sudo, logged) via SSM
   pull <eng> [dest]       download the engagement's S3 copy
 USAGE
 	exit 2
@@ -64,8 +65,13 @@ push-source)
 	if [ -n "$(git -C "$REPO" status --porcelain)" ]; then
 		echo "omp-aws: warning: working tree has uncommitted changes; uploading HEAD only" >&2
 	fi
-	git -C "$REPO" archive --format=tar.gz HEAD | aws s3 cp - "s3://$bucket/source/omp-sbx.tar.gz" --only-show-errors
+	tmp=$(mktemp)
+	trap 'rm -f "$tmp"' EXIT
+	git -C "$REPO" archive --format=tar.gz HEAD >"$tmp"
+	sum=$(sha256sum "$tmp" | cut -d' ' -f1)
+	aws s3 cp "$tmp" "s3://$bucket/source/omp-sbx.tar.gz" --only-show-errors
 	echo "uploaded $(git -C "$REPO" rev-parse HEAD)"
+	echo "on the host run: omp-sbx-install $sum"
 	;;
 start)
 	need_eng "${1:-}"
@@ -93,14 +99,14 @@ connect)
 	need_plugin
 	init
 	id=$(instance_id "$1")
-	aws ssm start-session --target "$id" --document-name "$DOCUMENT"
+	aws ssm start-session --target "$id" --document-name "$OPERATOR_DOCUMENT"
 	;;
 admin)
 	need_eng "${1:-}"
 	need_plugin
 	init
 	id=$(instance_id "$1")
-	aws ssm start-session --target "$id"
+	aws ssm start-session --target "$id" --document-name "$ADMIN_DOCUMENT"
 	;;
 pull)
 	need_eng "${1:-}"

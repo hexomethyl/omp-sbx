@@ -12,11 +12,21 @@ if [ "$(id -u)" != 2000 ]; then
 	echo "run omp-sbx-install as omp" >&2
 	exit 1
 fi
+want=${1:-}
+if ! [[ $want =~ ^[0-9a-f]{64}$ ]]; then
+	echo "usage: omp-sbx-install <sha256 printed by omp-aws push-source>" >&2
+	exit 2
+fi
 export PATH="/usr/local/go/bin:$PATH"
 cd "$HOME"
 
-if ! /snap/bin/aws s3 cp "s3://$BUCKET/source/omp-sbx.tar.gz" "$HOME/omp-sbx.tar.gz" --only-show-errors; then
+if ! /usr/local/bin/aws s3 cp "s3://$BUCKET/source/omp-sbx.tar.gz" "$HOME/omp-sbx.tar.gz" --only-show-errors; then
 	echo "no source uploaded; run omp-aws push-source locally" >&2
+	exit 1
+fi
+if ! echo "$want  $HOME/omp-sbx.tar.gz" | sha256sum -c --quiet -; then
+	rm -f "$HOME/omp-sbx.tar.gz"
+	echo "checksum mismatch: the uploaded source is not what omp-aws push-source printed" >&2
 	exit 1
 fi
 rm -rf "$HOME/omp-sbx.new"
@@ -34,7 +44,7 @@ cat <<NEXT
 
 omp-sbx installed. Next:
   cd ~/omp-sbx
-  bin/omp-sbx key set <provider>
+  bin/omp-sbx key set <provider>   # after every relaunch: the key store is on the root volume
   bin/omp-sbx doctor
   bin/omp-sbx new ~/engagements/$ENGAGEMENT
 NEXT
