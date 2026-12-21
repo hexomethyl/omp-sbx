@@ -8,6 +8,7 @@ The design follows Trail of Bits' [*VMs won't contain cyber-capable agents*](htt
 
 - [ARCHITECTURE.md](ARCHITECTURE.md): components, network topology, firewall layout, lifecycle diagrams
 - [SECURITY.md](SECURITY.md): threat model, strengths, weaknesses and residual risks
+- [deploy/aws/README.md](deploy/aws/README.md): running omp-sbx on a dedicated AWS EC2 Spot host per engagement
 
 ## Requirements
 
@@ -20,7 +21,16 @@ The design follows Trail of Bits' [*VMs won't contain cyber-capable agents*](htt
 | Go 1.27+ | To build; the Makefile also finds `~/.local/go/bin/go` |
 | Membership of the `docker` group | Note: this is root-equivalent on the host (see SECURITY.md) |
 
-## Quick start
+## Workflows
+
+omp-sbx is a local tool: it runs on, and protects, the Linux host you start it on. You can run that host in two ways:
+
+- **Local:** your own workstation.
+- **Cloud:** a dedicated AWS EC2 Spot instance per engagement.
+
+Both run the same binary, with the same isolation boundary.
+
+### Local
 
 ```sh
 make build                                   # bin/omp-sbx and bin/omp-sbx-priv
@@ -35,6 +45,51 @@ bin/omp-sbx run ~/engagements/acme
 ```
 
 Run `omp-sbx` from a normal login shell. A process started with `no_new_privs` set, as some sandboxed tools and hardened systemd units do, cannot elevate through sudo. `omp-sbx` detects this and stops with a clear error.
+
+### Cloud (AWS EC2 Spot)
+
+Terraform in [`deploy/aws/`](deploy/aws/README.md) provisions one Spot host and one persistent data volume per engagement. On that host you follow the local workflow above. The cloud layer only provisions the host; it never configures omp-sbx. gVisor, the per-run firewall, the scope rules and the password-protected root helper behave exactly as they do locally, and `doctor` checks them the same way. You need Terraform ≥ 1.10, AWS CLI v2 and the [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html).
+
+From your machine, in `deploy/aws`:
+
+```sh
+cp terraform.tfvars.example terraform.tfvars   # add `acme = {}` under engagements, set budget_email
+terraform init && terraform apply              # network, bucket, one host group per engagement at 0 instances: no compute yet
+bin/omp-aws push-source                        # upload this repo's HEAD; the host builds from it
+bin/omp-aws start acme                         # billable from here; bootstrap takes about 2 minutes
+bin/omp-aws admin acme                         # admin shell, once per data volume: run `sudo omp-sbx-passwd`
+bin/omp-aws connect acme                       # operator shell as `omp`, inside a persistent tmux session
+```
+
+On the host, in the `connect` session:
+
+```sh
+omp-sbx-install                                # make build, setup (asks for omp's sudo password), build; rerun after every start
+cd ~/omp-sbx
+bin/omp-sbx key set cynos                      # key import needs a host omp, so use key set
+bin/omp-sbx doctor
+bin/omp-sbx new ~/engagements/acme
+bin/omp-sbx run ~/engagements/acme             # Ctrl-b d detaches; the run keeps going
+```
+
+When you are done, from your machine:
+
+```sh
+bin/omp-aws stop acme                          # stops runs gracefully, syncs to S3, terminates the instance
+bin/omp-aws pull acme                          # optional: local copy of s3://<bucket>/engagements/acme/
+```
+
+| | Local | Cloud |
+|---|---|---|
+| Host | Your Linux workstation | One EC2 Spot instance per engagement; x86_64 by default, arm64 experimental |
+| Access | Login shell | SSM Session Manager only; no SSH listener, no inbound rules |
+| sudo | Your password | `omp`'s password, set once per data volume and restored on every relaunch |
+| Persistence | Your disk | `/data` (home, keys, `~/engagements`) survives stops; the root volume is fresh each start, so rerun `omp-sbx-install` |
+| Data copies | Yours to manage | Synced to S3 every 15 minutes and on stop, idle stop or Spot interruption |
+| Stopping | Ctrl-C or signals, as above | `omp-aws stop`; automatic after 60 idle minutes; Spot interruptions drain with a 2-minute notice |
+| Cost | None | Spot compute while started, plus about $4.80/month for each 50 GB data volume |
+
+Use one host and data volume per client: `work/` persists across runs by design. See [deploy/aws/README.md](deploy/aws/README.md) for the security boundary details, lifecycle, cost and troubleshooting.
 
 ## Commands
 
