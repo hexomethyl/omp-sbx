@@ -299,3 +299,24 @@ providers/            built-in provider profiles, embedded
 templates/            scope.txt, brief.md, roe.md, embedded
 e2e/                  end-to-end suite
 ```
+
+## Credits
+
+- **[omp](https://omp.sh)** ([can1357/oh-my-pi](https://github.com/can1357/oh-my-pi)), the agent omp-sbx runs, is by [Can Bölük](https://github.com/can1357) and [Stencil Labs](https://stencil.so). It is a fork of [Mario Zechner](https://github.com/mariozechner)'s [Pi](https://github.com/badlogic/pi-mono).
+- **[gVisor](https://gvisor.dev)** ([google/gvisor](https://github.com/google/gvisor)), the user-space kernel by Google and the gVisor authors, is the isolation boundary for every agent and proxy sandbox.
+
+These papers and articles shaped the threat model, the design and the security tests:
+
+| Work | Authors | Used for |
+|---|---|---|
+| [*VMs won't contain cyber-capable agents*](https://blog.trailofbits.com/2026/08/26/vms-wont-contain-cyber-capable-agents) (2026) | Artem Dinaburg, Trail of Bits | The overall design: the agent as an advanced persistent threat, minimal boundary, least privilege, pristine runs |
+| [trailofbits/coop](https://github.com/trailofbits/coop) | Trail of Bits | The credential-proxy pattern |
+| [*Containing AI agents with honeytokens*](https://www.anthropic.com/research/honeytokens) (2026) | Anthropic Frontier Red Team | The honeytoken tripwire (SECURITY.md W7; H14 in docs/SECURITY-HYPOTHESES.md) |
+| [*Measuring and mitigating agent sandbox escape with Siren*](https://safeguards.anthropic.com/2026/siren) (2026) | Anthropic | The escape-detection evidence behind H14 |
+| [*Beyond permission prompts: making Claude Code more secure and autonomous*](https://www.anthropic.com/research/claude-code-sandboxing) (2025), [*How we contain Claude across products*](https://www.anthropic.com/research/how-we-contain-claude) (2026) and [anthropics/sandbox-runtime](https://github.com/anthropics/sandbox-runtime) | Anthropic | Proxy-mediated egress, credentials outside the sandbox, and the failures behind H10–H13 in docs/SECURITY-HYPOTHESES.md |
+| [OpenAI Codex Linux sandbox notes](https://github.com/openai/codex/blob/main/codex-rs/linux-sandbox/README.md) | OpenAI | Reference for the containment stack |
+| [*Design Patterns for Securing LLM Agents against Prompt Injections*](https://arxiv.org/abs/2506.08837) (2025) | Luca Beurer-Kellner, Beat Buesser, Ana-Maria Creţu, Edoardo Debenedetti, Daniel Dobos, Daniel Fabian, Marc Fischer, David Froelicher, Kathrin Grosse, Daniel Naeff, Ezinwanne Ozoani, Andrew Paverd, Florian Tramèr, Václav Volhejn | Assuming prompt injection succeeds and limiting the blast radius |
+| [*Defeating Prompt Injections by Design*](https://arxiv.org/abs/2503.18813) (CaMeL, 2025) | Edoardo Debenedetti, Ilia Shumailov, Tianqi Fan, Jamie Hayes, Nicholas Carlini, Daniel Fabian, Christoph Kern, Chongyang Shi, Andreas Terzis, Florian Tramèr | Capability policies; considered and not adopted (see docs/SECURITY-HYPOTHESES.md) |
+| [*Sandlock: Confining AI Agent Code with Unprivileged Linux Primitives*](https://arxiv.org/abs/2605.26298) (2026) | Cong Wang, Yusheng Zheng | Alternative unprivileged boundary; considered and not adopted |
+
+The full source review is in [LLM-SANDBOX-SECURITY-SOURCES.md](LLM-SANDBOX-SECURITY-SOURCES.md).
