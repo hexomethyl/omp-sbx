@@ -288,7 +288,7 @@ IP fragments would hide a request from both the capture filter's port match and 
 
 | Image | Base | Contents |
 |---|---|---|
-| `omp-sbx/agent` | `kalilinux/kali-rolling`, `full-upgrade` at build time | Recon and exploitation tools, SecLists, wordlists, exploitdb, chromium, and omp from the official installer. File capabilities are stripped (`setcap -r`), so tools work under `--cap-drop ALL`. Built with your uid/gid; `config.yml` disables omp's setup wizard and self-update |
+| `omp-sbx/agent` | `kalilinux/kali-rolling`, `full-upgrade` at build time | Recon and exploitation tools, SecLists, wordlists, exploitdb, chromium, reverse-engineering tools (radare2, rizin with rz-ghidra, capstone, gdb-multiarch, qemu-user), firmware tools (binwalk, unblob, sasquatch, 7z, yara), and omp from the official installer. File capabilities are stripped (`setcap -r`), so tools work under `--cap-drop ALL`. Built with your uid/gid; `config.yml` disables omp's setup wizard and self-update |
 | `omp-sbx/proxy` | `nginxinc/nginx-unprivileged:stable`, `apt upgrade` | nginx, CA certificates, iproute2 |
 
 Builds use the Engine's classic builder with `PullParent`, so the base image is refreshed on every build. Images are tagged `:latest` and `:YYYYMMDD`. `run` warns, and `doctor` reports, when an image is older than 7 days.

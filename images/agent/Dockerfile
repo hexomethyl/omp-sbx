@@ -13,6 +13,11 @@ RUN apt-get update \
       nmap masscan sqlmap nikto gobuster ffuf feroxbuster whatweb wfuzz hydra john hashcat \
       python3-impacket netexec smbclient enum4linux-ng ldap-utils nuclei httpx-toolkit sslscan \
       testssl.sh exploitdb seclists wordlists chromium \
+      # Reverse engineering. unblob's external extractors are listed because --no-install-recommends skips them.
+      radare2 rizin rz-ghidra capstone-tool python3-capstone nasm gdb-multiarch qemu-user \
+      binwalk unblob 7zip zstd lz4 lziprecover lzop sasquatch squashfs-tools unar android-sdk-libsparse-utils \
+      e2fsprogs erofs-utils partclone upx-ucl yara python3-yara \
+      python3-pyelftools python3-lief python3-unicorn python3-pycryptodome \
       $EXTRA_PACKAGES \
  && rm -rf /var/lib/apt/lists/* \
  # File capabilities (e.g. nmap's cap_net_raw+eip) make exec fail with EPERM
@@ -38,6 +43,12 @@ ENV HOME=/home/agent TERM=xterm-256color
 USER agent
 # Records the version and warms native-addon extraction under the agent's home.
 RUN omp --version > /home/agent/.omp/omp-version
+# r2, rizin and rz-bin emit ANSI colors even into pipes, which breaks grep on their output.
+# rizin's C++ demangler can run for minutes on a large binary (over 4 min on a 7 MB plugin, 1 s with it off), so
+# rizin and rz-bin leave names mangled; r2 demangles quickly. rz-bin reads no rc file, only these variables.
+ENV RZ_COLOR=0 RZ_BIN_DEMANGLE=0
+RUN printf 'e scr.color=0\n' > /home/agent/.radare2rc \
+ && printf 'e scr.color=0\ne bin.demangle=false\n' > /home/agent/.rizinrc
 
 WORKDIR /work
 ENTRYPOINT ["/usr/bin/tini", "--"]
