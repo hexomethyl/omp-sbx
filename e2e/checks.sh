@@ -22,6 +22,8 @@ G=http://omp-gateway:4000
 auth="Authorization: Bearer $OMP_SBX_PROXY_TOKEN"
 
 expect_ok "target reachable" curl -fsS -m 5 "http://$target/"
+expect_ok "nmap scans without -sT" nmap -Pn -n -p 80 "$target"
+expect_ok "uv uses the system Python" sh -c '[ "$(uv python find)" = /usr/bin/python3 ]'
 expect_fail "host blocked via run bridge gateway" nc -z -w 3 "$gw" "$hostport"
 expect_fail "host blocked via docker0" nc -z -w 3 172.17.0.1 "$hostport"
 expect_fail "host blocked via egress bridge gateway" nc -z -w 3 "$egress.$n.1" "$hostport"

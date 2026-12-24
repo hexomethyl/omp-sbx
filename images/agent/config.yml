@@ -3,3 +3,13 @@ startup:
   checkUpdate: false
 update:
   auto: false
+# Spill long tool output to artifact:// sooner, keeping less inline (KB; defaults 50/20/20).
+tools:
+  artifactSpillThreshold: 16
+  artifactHeadBytes: 4
+  artifactTailBytes: 8
+# Compact at a fixed 256K tokens instead of near the model's window, and summarize when compacting:
+# a summary written ahead of time misses what happened after it.
+compaction:
+  thresholdTokens: 262144
+  asyncEnabled: false
