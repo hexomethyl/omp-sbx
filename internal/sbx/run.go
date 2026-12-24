@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -46,6 +47,7 @@ type RunOptions struct {
 	Pcap          bool
 	SharedWork    bool     // mount <eng>/work instead of a fresh <eng>/runs/<id>/work
 	MaxTime       string   // empty: config default
+	IdleTimeout   string   // empty: config default; "0" or "off" disables
 	Cmd           []string // non-nil: run this instead of omp
 }
 
@@ -73,6 +75,9 @@ type runState struct {
 	agentCreated bool
 	rawNetMarked bool // the repair marker exists (see repairMarker)
 	watchdog     *time.Timer
+	idleSecs     int          // interactive omp sessions only; 0 = off
+	modelSeen    atomic.Int64 // UnixNano of the last captured model-channel frame
+	idleExpired  atomic.Bool
 	deadline     bool // the out-of-process deadline timer is armed (deadline.go)
 	fw           *fwHold
 	drops        *stream
@@ -150,6 +155,19 @@ func Run(ctx context.Context, cfg *Config, engArg string, o RunOptions) (int, er
 	if o.Headless && o.Cmd != nil {
 		return 1, errors.New("--headless and -- CMD are mutually exclusive")
 	}
+	idleSecs := cfg.IdleTimeout
+	if o.IdleTimeout != "" {
+		if idleSecs, err = parseIdleTimeout(o.IdleTimeout); err != nil {
+			return 1, fmt.Errorf("--idle-timeout: %w", err)
+		}
+		if idleSecs > 0 && (o.Headless || o.Cmd != nil) {
+			return 1, errors.New("--idle-timeout applies to interactive sessions only")
+		}
+	}
+	if o.Headless || o.Cmd != nil {
+		idleSecs = 0
+	}
+	rs.idleSecs = idleSecs
 	if o.Provider == "" {
 		o.Provider = cfg.Provider
 	}
@@ -469,7 +487,7 @@ func (rs *runState) startModelTap() error {
 		defer close(rs.modelDone)
 		tw.watch(pr, ready)
 	}()
-	if rs.model, err = startStream("model", rs.n, io.MultiWriter(rs.capped("model.pcap", f), pw)); err != nil {
+	if rs.model, err = startStream("model", rs.n, io.MultiWriter(rs.capped("model.pcap", f), pw, activityWriter{&rs.modelSeen})); err != nil {
 		return err
 	}
 	select {
@@ -483,6 +501,42 @@ func (rs *runState) startModelTap() error {
 	case <-time.After(15 * time.Second):
 		return errors.New("model-channel capture did not start")
 	}
+}
+
+// activityWriter records when it was last written to.
+type activityWriter struct{ last *atomic.Int64 }
+
+func (w activityWriter) Write(p []byte) (int, error) {
+	w.last.Store(time.Now().UnixNano())
+	return len(p), nil
+}
+
+// watchIdle calls expire (which kills the agent) once the model channel has
+// been silent for rs.idleSecs. It stops when stop closes; the returned channel
+// closes when it has.
+func (rs *runState) watchIdle(stop <-chan struct{}, expire func()) <-chan struct{} {
+	done := make(chan struct{})
+	idle := time.Duration(rs.idleSecs) * time.Second
+	rs.modelSeen.Store(time.Now().UnixNano())
+	go func() {
+		defer close(done)
+		t := time.NewTicker(min(max(idle/4, time.Second), 30*time.Second))
+		defer t.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-t.C:
+				if time.Since(time.Unix(0, rs.modelSeen.Load())) >= idle {
+					Logf("no model traffic for %s; ending the session (--idle-timeout)", fmtDuration(rs.idleSecs))
+					rs.idleExpired.Store(true)
+					expire()
+					return
+				}
+			}
+		}
+	}()
+	return done
 }
 
 // tripHoneytoken kills the agent the first time a honeytoken appears in its
@@ -749,6 +803,7 @@ type runMeta struct {
 	Headless      bool     `json:"headless"`
 	Command       []string `json:"command,omitempty"`
 	MaxTime       string   `json:"max_time"`
+	IdleTimeout   string   `json:"idle_timeout,omitempty"`
 	Slot          int      `json:"slot"`
 	ScopeEntries  []string `json:"scope_entries"`
 	ScopeCIDRs    []string `json:"scope_cidrs"`
@@ -770,6 +825,8 @@ type runMeta struct {
 	HoneytokenTripped string `json:"honeytoken_tripped,omitempty"`
 	// The agent was killed for fragmenting its model traffic.
 	ModelFragmented bool `json:"model_channel_fragmented,omitempty"`
+	// The agent was killed after --idle-timeout without model traffic.
+	IdleExpired bool `json:"idle_expired,omitempty"`
 }
 
 func (rs *runState) writeMeta(ctx context.Context, sc *scope.Result, upIP netip.Addr, maxSecs int) error {
@@ -778,6 +835,9 @@ func (rs *runState) writeMeta(ctx context.Context, sc *scope.Result, upIP netip.
 		UpstreamHost: rs.prov.UpstreamHost, UpstreamIP: upIP.String(), AllowInternet: rs.o.AllowInternet,
 		RawNet: rs.o.RawNet, SharedWork: rs.o.SharedWork, Headless: rs.o.Headless, Command: rs.o.Cmd, MaxTime: fmtDuration(maxSecs), Slot: rs.n,
 		ScopeEntries: []string{}, ScopeCIDRs: []string{}, AgentImageID: rs.agentImage, ProxyImageID: rs.proxyImage,
+	}
+	if rs.idleSecs > 0 {
+		m.IdleTimeout = fmtDuration(rs.idleSecs)
 	}
 	for _, e := range sc.Entries {
 		m.ScopeEntries = append(m.ScopeEntries, e.Raw)
@@ -915,7 +975,16 @@ func (rs *runState) runAgent(ctx context.Context, sc *scope.Result, token string
 	}
 
 	stop := make(chan struct{})
-	defer close(stop)
+	var idleDone <-chan struct{}
+	defer func() {
+		close(stop)
+		if idleDone != nil {
+			<-idleDone // no kill after the run ends
+		}
+	}()
+	if rs.idleSecs > 0 {
+		idleDone = rs.watchIdle(stop, func() { _ = rs.d.kill(context.Background(), rs.agentName(), "KILL") })
+	}
 	if tty {
 		resize := func() {
 			if w, h, err := term.GetSize(stdoutFd); err == nil {
@@ -1115,7 +1184,7 @@ func (rs *runState) teardown() {
 				if len(captureDropped) > 0 {
 					m.CaptureDropped = captureDropped
 				}
-				m.HoneytokenTripped, m.ModelFragmented = rs.tripped, rs.fragmented
+				m.HoneytokenTripped, m.ModelFragmented, m.IdleExpired = rs.tripped, rs.fragmented, rs.idleExpired.Load()
 				if err := writeJSON(rs.audit("meta.json"), m); err != nil {
 					Warnf("meta.json: %v", err)
 				}

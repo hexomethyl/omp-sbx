@@ -24,7 +24,7 @@ commands:
   key import <provider>          copy the key from the host omp (omp token <provider>)
   new <dir>                      scaffold an engagement directory
   run <eng> [flags] [-- CMD...]  run an agent in a fresh sandbox
-      --provider P  --model M  --headless  --allow-internet  --raw-net  --pcap  --shared-work  --max-time DUR
+      --provider P  --model M  --headless  --allow-internet  --raw-net  --pcap  --shared-work  --max-time DUR  --idle-timeout DUR
   doctor                         check host hygiene
   status                         show runtime, images, keys and active runs
   clean                          reap crashed runs; garbage-collect firewall state when no run is active
@@ -130,6 +130,7 @@ func runCmd(ctx context.Context, cfg *sbx.Config, args []string) int {
 	fs.BoolVar(&o.Pcap, "pcap", false, "capture the agent bridge to audit/traffic.pcap")
 	fs.BoolVar(&o.SharedWork, "shared-work", false, "mount the engagement's shared work/ at /work instead of a fresh per-run directory")
 	fs.StringVar(&o.MaxTime, "max-time", "", "session time limit (e.g. 4h, 30m)")
+	fs.StringVar(&o.IdleTimeout, "idle-timeout", "", "end an interactive session after this long without model traffic (e.g. 30m; 0 = off)")
 	pos, err := parseArgs(fs, args, 1)
 	if err != nil {
 		return 2

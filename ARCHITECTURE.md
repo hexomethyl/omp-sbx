@@ -207,7 +207,7 @@ sequenceDiagram
   C->>C: write models.yml, ROE.md, resolv.conf, meta.json, repair/id.json (--raw-net), arm watchdog (max+60s), systemd-run --user deadline timer (max+90s: omp-sbx expire id)
   C->>D: create agent (by image ID) on rN at .10 with /work = runs/id/work (or work/ with --shared-work, cwd /logs), attach, start
   A->>P: model traffic
-  A-->>C: exits, or omp --max-time, or watchdog SIGKILL at max+60s, or signal (the deadline timer kills it at max+90s if omp-sbx is gone)
+  A-->>C: exits, or omp --max-time, or watchdog SIGKILL at max+60s, or idle-watch SIGKILL after --idle-timeout without model-channel traffic, or signal (the deadline timer kills it at max+90s if omp-sbx is gone)
   C->>D: remove agent, remove proxy
   C->>C: rm -rf runs/id/proxy (key), wait for the proxy log stream to end
   C->>H: "down" on fw-run's stdin (only if both containers are gone)

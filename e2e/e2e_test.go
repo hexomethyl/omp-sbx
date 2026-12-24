@@ -24,6 +24,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -33,6 +34,7 @@ import (
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
+	"golang.org/x/sys/unix"
 
 	"omp-sbx/internal/layout"
 )
@@ -379,6 +381,106 @@ func TestWatchdog(t *testing.T) {
 		t.Errorf("run took %s", elapsed)
 	}
 	assertTornDown(t)
+}
+
+func TestIdleTimeout(t *testing.T) {
+	eng := newEngagement(t, "", "idle\n")
+	master, slave := openPTY(t)
+	defer master.Close()
+	c := exec.Command(bin, "run", eng, "--allow-internet", "--idle-timeout", "20s", "--max-time", "5m")
+	// The CLI keeps the test's controlling terminal (no Setsid/Setctty): sudo
+	// caches credentials per terminal and prompts on /dev/tty, so a fresh
+	// session on the PTY would prompt where nobody can answer.
+	c.Stdin, c.Stdout, c.Stderr = slave, slave, slave
+	start := time.Now()
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	slave.Close() // master reads fail with EIO once the CLI's copies close
+	var mu sync.Mutex
+	var tail []byte
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		buf := make([]byte, 4096)
+		for {
+			n, err := master.Read(buf)
+			mu.Lock()
+			if tail = append(tail, buf[:n]...); len(tail) > 8192 {
+				tail = tail[len(tail)-8192:]
+			}
+			mu.Unlock()
+			if err != nil {
+				return
+			}
+		}
+	}()
+	output := func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return string(tail)
+	}
+	waited := make(chan error, 1)
+	go func() { waited <- c.Wait() }()
+	var err error
+	select {
+	case err = <-waited:
+	case <-time.After(3 * time.Minute):
+		_ = c.Process.Kill()
+		<-waited
+		t.Fatalf("run did not end within 3m; output tail:\n%s", output())
+	}
+	elapsed := time.Since(start)
+	select {
+	case <-drained:
+	case <-time.After(5 * time.Second):
+	}
+	code := 0
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		code = ee.ExitCode()
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	if code != 137 {
+		t.Errorf("exit code %d, want 137 (SIGKILL); output tail:\n%s", code, output())
+	}
+	if elapsed < 20*time.Second {
+		t.Errorf("run took %s, less than the 20s idle timeout", elapsed)
+	}
+	m := readMeta(t, lastRun(t, eng))
+	if m["idle_expired"] != true || m["idle_timeout"] != "20s" {
+		t.Errorf("meta.json idle_expired=%v idle_timeout=%v, want true and 20s", m["idle_expired"], m["idle_timeout"])
+	}
+	assertTornDown(t)
+}
+
+// openPTY returns a new pseudo-terminal's master and slave, sized 80x24.
+func openPTY(t *testing.T) (master, slave *os.File) {
+	t.Helper()
+	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR|unix.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fd := int(master.Fd())
+	if err := unix.IoctlSetPointerInt(fd, unix.TIOCSPTLCK, 0); err != nil {
+		master.Close()
+		t.Fatalf("unlockpt: %v", err)
+	}
+	n, err := unix.IoctlGetInt(fd, unix.TIOCGPTN)
+	if err != nil {
+		master.Close()
+		t.Fatalf("ptsname: %v", err)
+	}
+	if err := unix.IoctlSetWinsize(fd, unix.TIOCSWINSZ, &unix.Winsize{Row: 24, Col: 80}); err != nil {
+		master.Close()
+		t.Fatalf("set window size: %v", err)
+	}
+	if slave, err = os.OpenFile("/dev/pts/"+strconv.Itoa(n), os.O_RDWR|unix.O_NOCTTY, 0); err != nil {
+		master.Close()
+		t.Fatal(err)
+	}
+	return master, slave
 }
 
 // script returns an e2e helper script's source; tests pass it as

@@ -33,6 +33,7 @@ type Config struct {
 	NanoCPUs      int64        // OMP_SBX_CPUS, e.g. 4 or 1.5
 	Pids          int64        // OMP_SBX_PIDS
 	MaxTime       int          // OMP_SBX_MAX_TIME, seconds
+	IdleTimeout   int          // OMP_SBX_IDLE_TIMEOUT, seconds; 0 = off
 	MaxConns      int          // OMP_SBX_MAX_CONNS: per-run cap on concurrent agent connections
 	AuditMaxBytes int64        // OMP_SBX_AUDIT_MAX: per audit file
 	AgentImage    string
@@ -72,6 +73,7 @@ func LoadConfig() (*Config, error) {
 		"OMP_SBX_CPUS":           "4",
 		"OMP_SBX_PIDS":           "4096",
 		"OMP_SBX_MAX_TIME":       "4h",
+		"OMP_SBX_IDLE_TIMEOUT":   "",
 		"OMP_SBX_MAX_CONNS":      "65536",
 		"OMP_SBX_AUDIT_MAX":      "1g",
 		"OMP_SBX_AGENT_IMAGE":    "omp-sbx/agent:latest",
@@ -136,6 +138,9 @@ func LoadConfig() (*Config, error) {
 	}
 	if c.MaxTime, err = ParseDuration(vals["OMP_SBX_MAX_TIME"]); err != nil {
 		return nil, fmt.Errorf("OMP_SBX_MAX_TIME: %w", err)
+	}
+	if c.IdleTimeout, err = parseIdleTimeout(vals["OMP_SBX_IDLE_TIMEOUT"]); err != nil {
+		return nil, fmt.Errorf("OMP_SBX_IDLE_TIMEOUT: %w", err)
 	}
 	if c.MaxConns, err = strconv.Atoi(vals["OMP_SBX_MAX_CONNS"]); err != nil || c.MaxConns < fw.MinMaxConns || c.MaxConns > fw.MaxMaxConns {
 		return nil, fmt.Errorf("OMP_SBX_MAX_CONNS=%q: want an integer in [%d, %d]", vals["OMP_SBX_MAX_CONNS"], fw.MinMaxConns, fw.MaxMaxConns)
@@ -253,6 +258,14 @@ func ParseDuration(s string) (int, error) {
 		return 0, fmt.Errorf("duration %q is too long", s)
 	}
 	return int(d / time.Second), nil
+}
+
+// parseIdleTimeout is ParseDuration, except that "", "0" and "off" mean off (0).
+func parseIdleTimeout(s string) (int, error) {
+	if s == "" || s == "0" || s == "off" {
+		return 0, nil
+	}
+	return ParseDuration(s)
 }
 
 // Logf and Warnf write prefixed diagnostics to stderr.

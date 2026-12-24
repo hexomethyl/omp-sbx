@@ -130,6 +130,7 @@ omp-sbx run <eng> --raw-net                         # sandbox root with CAP_NET_
 omp-sbx run <eng> --pcap                            # capture routed agent traffic to audit/traffic.pcap
 omp-sbx run <eng> --shared-work                     # mount the engagement's work/ instead of a fresh runs/<id>/work
 omp-sbx run <eng> --max-time 30m                    # default 4h (OMP_SBX_MAX_TIME)
+omp-sbx run <eng> --idle-timeout 30m                # end an interactive session after 30 min without model traffic
 omp-sbx run <eng> --model cynos/z-ai/glm-5.3        # must start with "<provider>/"
 omp-sbx run <eng> -- bash                           # any command instead of omp
 ```
@@ -144,6 +145,7 @@ omp-sbx run <eng> -- bash                           # any command instead of omp
 | `--pcap` | Full-packet capture of the agent bridge (traffic leaving the bridge; see ARCHITECTURE.md) |
 | `--shared-work` | Mount the engagement's `work/` at `/work`, so files carry over between runs. omp then starts in `/logs`, so it doesn't load extensions, MCP servers, settings or context files from the shared directory. By default each run gets an empty `runs/<id>/work` (SECURITY.md W18) |
 | `--max-time D` | omp's own `--max-time`, plus a host-side watchdog that kills the agent 60 s after it expires, and a systemd user timer (`omp-sbx-deadline-<run-id>`) that kills it 90 s after even if `omp-sbx` was killed. Without a user manager, `run` warns and relies on the watchdog |
+| `--idle-timeout D` | Ends an interactive omp session (exit 137) after `D` without model-channel traffic; `0` or `off` disables it. A long tool call counts as idle too, so pick `D` above your longest expected command. Default `OMP_SBX_IDLE_TIMEOUT`, off; refused with `--headless` or `-- CMD`. `meta.json` records `idle_timeout` and `idle_expired` |
 
 Signals: Ctrl-C inside the TUI goes to omp. SIGINT, SIGTERM or SIGHUP sent to `omp-sbx` sends SIGTERM to the agent, then SIGKILL after 10 s, and then tears down.
 
@@ -213,6 +215,7 @@ Settings come from the environment, then `${XDG_CONFIG_HOME:-~/.config}/omp-sbx/
 | `OMP_SBX_CPUS` | `4` | Agent CPUs (0.01–1024) |
 | `OMP_SBX_PIDS` | `4096` | Agent PID limit |
 | `OMP_SBX_MAX_TIME` | `4h` | Default run time limit (at most 2³¹−1 seconds) |
+| `OMP_SBX_IDLE_TIMEOUT` | *(empty: off)* | Default `--idle-timeout` for interactive sessions |
 | `OMP_SBX_MAX_CONNS` | `65536` | Per-run cap on the agent's concurrent connections in the host conntrack table (1024–1048576) |
 | `OMP_SBX_AUDIT_MAX` | `1g` | Size cap per audit file (`proxy.log`, `model.pcap`, `traffic.pcap`, `output.txt`, both drop logs); at least `1m` |
 | `OMP_SBX_AGENT_IMAGE` | `omp-sbx/agent:latest` | Agent image |
