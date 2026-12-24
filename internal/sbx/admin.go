@@ -1,6 +1,7 @@
 package sbx
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -343,22 +344,25 @@ func Status(ctx context.Context, cfg *Config) error {
 	return nil
 }
 
-// New scaffolds an engagement directory; it never overwrites files.
+// New scaffolds an engagement directory. It creates only the files that are
+// missing, so it also completes an existing engagement, and never overwrites
+// one.
 func New(dir string) error {
 	for _, d := range []string{dir, filepath.Join(dir, "work"), filepath.Join(dir, "runs")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return err
 		}
 	}
-	for _, name := range []string{"scope.txt", "brief.md"} {
+	var created, kept []string
+	for _, name := range []string{"scope.txt", "brief.md", "ROE.md"} {
 		b, err := fs.ReadFile(ompsbx.Assets, "templates/"+name)
 		if err != nil {
 			return err
 		}
-		dst := filepath.Join(dir, name)
-		f, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		f, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 		if errors.Is(err, fs.ErrExist) {
-			return fmt.Errorf("%s exists; refusing to overwrite", dst)
+			kept = append(kept, name)
+			continue
 		}
 		if err != nil {
 			return err
@@ -370,7 +374,12 @@ func New(dir string) error {
 		if err != nil {
 			return err
 		}
+		created = append(created, name)
 	}
-	Logf("created engagement %s: edit scope.txt and brief.md, then: omp-sbx run %s", dir, dir)
+	if len(kept) == 0 {
+		Logf("created engagement %s: edit scope.txt, brief.md and ROE.md, then: omp-sbx run %s", dir, dir)
+	} else {
+		Logf("engagement %s: kept existing %s; created %s", dir, strings.Join(kept, ", "), cmp.Or(strings.Join(created, ", "), "nothing"))
+	}
 	return nil
 }

@@ -98,7 +98,7 @@ omp-sbx setup [--yes]                  install the root helper and register the 
 omp-sbx build [--no-cache]             build the agent and proxy images
 omp-sbx key set <provider>             store a provider API key (prompted, or read from stdin)
 omp-sbx key import <provider>          copy the key from the host omp (omp token <provider>)
-omp-sbx new <dir>                      scaffold an engagement directory
+omp-sbx new <dir>                      scaffold an engagement directory (adds missing files to an existing one)
 omp-sbx run <eng> [flags] [-- CMD...]  run an agent in a fresh sandbox
 omp-sbx doctor                         check host hygiene
 omp-sbx status                         show runtime, images, keys and active runs
@@ -140,7 +140,7 @@ omp-sbx run <eng> -- bash                           # any command instead of omp
 | `--provider P` | Provider profile (default `OMP_SBX_PROVIDER`, i.e. `cynos`). One provider per run |
 | `--model M` | omp model selector; must start with `P/`. Default: the profile's `defaultModel` |
 | `--headless` | Runs `omp -p @/engagement/brief.md` with no TTY |
-| `--allow-internet` | Allows public internet and DNS through `OMP_SBX_DNS`. Private, CGNAT, link-local, loopback, multicast, reserved and other special-use ranges (documentation, benchmarking, protocol assignments, 6to4 relay) stay blocked unless they are in scope. `run` refuses an `OMP_SBX_DNS` in a blocked range unless it is in scope |
+| `--allow-internet` | Allows public internet and DNS through `OMP_SBX_DNS`. Private, CGNAT, link-local, loopback, multicast, reserved and other special-use ranges (documentation, benchmarking, protocol assignments, 6to4 relay) stay blocked unless they are in scope. `run` refuses an `OMP_SBX_DNS` in a blocked range unless it is in scope. omp then runs without `--offline`, so its `web_search` works through public search engines |
 | `--raw-net` | Agent runs as sandbox root with `NET_RAW` + `DAC_OVERRIDE` only (still `no-new-privileges`, still gVisor) |
 | `--pcap` | Full-packet capture of the agent bridge (traffic leaving the bridge; see ARCHITECTURE.md) |
 | `--shared-work` | Mount the engagement's `work/` at `/work`, so files carry over between runs. omp then starts in `/logs`, so it doesn't load extensions, MCP servers, settings or context files from the shared directory. By default each run gets an empty `runs/<id>/work` (SECURITY.md W18) |
@@ -161,8 +161,10 @@ Reaps runs whose `omp-sbx` process died, for example from SIGKILL or a lost term
 acme/
 ├── scope.txt          # what the agent may reach
 ├── brief.md           # objective, authorization, out-of-scope, deliverables
+├── ROE.md             # rules of engagement, rendered for each run
 ├── work/              # mounted rw at /work only with --shared-work
 └── runs/<run-id>/
+    ├── engagement/    # mounted ro at /engagement: the run's rendered ROE.md, brief.md and scope.txt
     ├── work/          # mounted rw at /work (ledger.md, findings.md, loot); empty at start
     ├── logs/          # mounted rw at /logs; omp sessions in logs/sessions/
     └── audit/         # host-only, never mounted into the sandbox
@@ -197,7 +199,12 @@ target.lab
 - Every problem is reported as `scope.txt:<line>: <reason>`.
 - An empty scope is allowed only with `--allow-internet` or `-- CMD`.
 
-The agent also receives `/engagement/ROE.md`, appended to its system prompt. It restates the scope, the network policy, the time limit and record-keeping rules, followed by the brief. These are instructions to the model; the firewall is what actually enforces the scope.
+### `ROE.md`
+
+`ROE.md` is the template of the rules of engagement the agent receives. Each run fills in `{{RUN_ID}}`, `{{SCOPE}}`, `{{EGRESS}}`, `{{WORK}}`, `{{MAX_TIME}}` and `{{BRIEF}}`, and keeps the result in `runs/<id>/engagement/ROE.md`. That file is mounted at `/engagement/ROE.md` and as omp's user rule `~/.omp/agent/RULES.md`, so the main session and its task subagents carry it, brief included, on every request. It restates the scope, the network policy, where the agent's files are, the time limit and the record-keeping rules, and tells the agent to answer the operator, ask for credentials instead of guessing them, and ask before anything that could take a target down or change its configuration. The brief follows. These are instructions to the model; the firewall is what actually enforces the scope.
+
+- `run` warns about each placeholder `ROE.md` lacks, and refuses an empty `ROE.md`.
+- An engagement without `ROE.md` gets the built-in template; `omp-sbx new <dir>` adds the file to an existing engagement.
 
 ## Configuration
 
@@ -299,7 +306,7 @@ internal/priv/        helper install, kmsg drop-log and pcap streams
 internal/layout/      names shared by CLI and helper: slots, bridges, chains, paths
 images/               agent (Kali + tools + omp) and proxy (nginx-unprivileged) build contexts, embedded
 providers/            built-in provider profiles, embedded
-templates/            scope.txt, brief.md, roe.md, embedded
+templates/            scope.txt, brief.md, ROE.md, embedded
 e2e/                  end-to-end suite
 ```
 

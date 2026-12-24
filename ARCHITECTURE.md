@@ -10,7 +10,7 @@ flowchart TB
     direction LR
     keys[("~/.local/share/omp-sbx<br/>keys/ 0600 · runs/id/ 0700")]
     cli["omp-sbx CLI"]
-    eng[("engagement dir<br/>scope.txt · brief.md · work/ · runs/")]
+    eng[("engagement dir<br/>scope.txt · brief.md · ROE.md · work/ · runs/")]
     keys --- cli --- eng
   end
   subgraph rootside["root"]
@@ -204,8 +204,8 @@ sequenceDiagram
   C->>P: GET healthPath with the token, must be 200 from the provider
   C->>H: model --slot N (proxy is rN's only port; stream until stdin closes)
   H-->>C: pcap header once the capture is bound; CLI tees it to audit/model.pcap and the tripwire
-  C->>C: write models.yml, ROE.md, resolv.conf, meta.json, repair/id.json (--raw-net), arm watchdog (max+60s), systemd-run --user deadline timer (max+90s: omp-sbx expire id)
-  C->>D: create agent (by image ID) on rN at .10 with /work = runs/id/work (or work/ with --shared-work, cwd /logs), attach, start
+  C->>C: write models.yml, resolv.conf, runs/id/engagement/ (rendered ROE.md, brief.md, scope.txt), meta.json, repair/id.json (--raw-net), arm watchdog (max+60s), systemd-run --user deadline timer (max+90s: omp-sbx expire id), idle watch (--idle-timeout, interactive only)
+  C->>D: create agent (by image ID) on rN at .10 with /work = runs/id/work (or work/ with --shared-work, cwd /logs), /engagement and ~/.omp/agent/RULES.md (its ROE.md) read-only, attach, start
   A->>P: model traffic
   A-->>C: exits, or omp --max-time, or watchdog SIGKILL at max+60s, or idle-watch SIGKILL after --idle-timeout without model-channel traffic, or signal (the deadline timer kills it at max+90s if omp-sbx is gone)
   C->>D: remove agent, remove proxy

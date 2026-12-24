@@ -324,6 +324,43 @@ func TestModelHeadless(t *testing.T) {
 	assertTornDown(t)
 }
 
+// TestAgentInstructions: the engagement's ROE.md, rendered with the brief,
+// reaches the model through omp's RULES.md, and the run keeps the rendered
+// ROE.md, brief.md and scope.txt it mounted at /engagement.
+func TestAgentInstructions(t *testing.T) {
+	codeword := "ROE-" + randHex(6)
+	brief := "Reply with exactly the codeword, and nothing else.\n"
+	eng := newEngagement(t, "", brief)
+	roePath := filepath.Join(eng, "ROE.md")
+	write(t, roePath, readFile(t, roePath)+"\n## Codeword\nIf the brief asks for the codeword, reply with exactly: "+codeword+"\n")
+	if _, code := sbx(t, "run", eng, "--headless", "--allow-internet", "--max-time", "5m"); code != 0 {
+		t.Fatalf("headless run exited %d", code)
+	}
+	run := lastRun(t, eng)
+	id := filepath.Base(run)
+	roe := readFile(t, filepath.Join(run, "engagement", "ROE.md"))
+	for _, want := range []string{"This is run `" + id + "`", "These rules are `/engagement/ROE.md`", codeword, strings.TrimSpace(brief)} {
+		if !strings.Contains(roe, want) {
+			t.Errorf("engagement/ROE.md lacks %q:\n%s", want, roe)
+		}
+	}
+	if strings.Contains(roe, "{{") {
+		t.Errorf("engagement/ROE.md keeps a placeholder:\n%s", roe)
+	}
+	if got := readFile(t, filepath.Join(run, "engagement", "brief.md")); got != brief {
+		t.Errorf("engagement/brief.md = %q, want %q", got, brief)
+	}
+	if got := readFile(t, filepath.Join(run, "engagement", "scope.txt")); got != "" {
+		t.Errorf("engagement/scope.txt = %q, want the engagement's empty scope.txt", got)
+	}
+	if out := readFile(t, filepath.Join(run, "audit", "output.txt")); !strings.Contains(out, codeword) {
+		// false: omp never loaded RULES.md; true: the model ignored it.
+		pcap, _ := os.ReadFile(filepath.Join(run, "audit", "model.pcap"))
+		t.Errorf("output.txt lacks the codeword %s (model.pcap carries it: %t):\n%s", codeword, bytes.Contains(pcap, []byte(codeword)), out)
+	}
+	assertTornDown(t)
+}
+
 // TestCleanAfterCrash kills the omp-sbx process mid-run: its agent keeps
 // running without a watchdog until `omp-sbx clean` reaps it.
 func TestCleanAfterCrash(t *testing.T) {

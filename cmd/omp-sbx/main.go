@@ -22,7 +22,7 @@ commands:
   build [--no-cache]             build the agent and proxy images
   key set <provider>             store a provider API key (prompted, or read from stdin)
   key import <provider>          copy the key from the host omp (omp token <provider>)
-  new <dir>                      scaffold an engagement directory
+  new <dir>                      scaffold an engagement directory (adds missing files to an existing one)
   run <eng> [flags] [-- CMD...]  run an agent in a fresh sandbox
       --provider P  --model M  --headless  --allow-internet  --raw-net  --pcap  --shared-work  --max-time DUR  --idle-timeout DUR
   doctor                         check host hygiene

@@ -222,7 +222,7 @@ func Run(ctx context.Context, cfg *Config, engArg string, o RunOptions) (int, er
 	if err != nil {
 		return 1, err
 	}
-	sc, err := parseScopeFile(cfg, filepath.Join(rs.eng, "scope.txt"))
+	sc, scopeFile, err := parseScopeFile(cfg, filepath.Join(rs.eng, "scope.txt"))
 	if err != nil {
 		return 1, err
 	}
@@ -236,6 +236,10 @@ func Run(ctx context.Context, cfg *Config, engArg string, o RunOptions) (int, er
 	brief, err := os.ReadFile(filepath.Join(rs.eng, "brief.md"))
 	if err != nil && !(errors.Is(err, fs.ErrNotExist) && !o.Headless) {
 		return 1, fmt.Errorf("brief.md: %w", err)
+	}
+	roeTmpl, err := loadROE(rs.eng)
+	if err != nil {
+		return 1, err
 	}
 	if err := ensureSudo(ctx); err != nil {
 		return 1, err
@@ -264,7 +268,7 @@ func Run(ctx context.Context, cfg *Config, engArg string, o RunOptions) (int, er
 		mode os.FileMode
 	}{
 		{filepath.Join(rs.tmp, "proxy"), 0o700}, {filepath.Join(rs.tmp, "agent"), 0o700},
-		{filepath.Join(rs.tmp, "engagement"), 0o700}, {filepath.Join(rs.out, "logs"), 0o755},
+		{filepath.Join(rs.out, "engagement"), 0o755}, {filepath.Join(rs.out, "logs"), 0o755},
 		{filepath.Join(rs.out, "audit"), 0o700}, {rs.work, 0o755},
 	} {
 		if err := os.MkdirAll(d.path, d.mode); err != nil {
@@ -302,7 +306,7 @@ func Run(ctx context.Context, cfg *Config, engArg string, o RunOptions) (int, er
 	if err := rs.startModelTap(); err != nil {
 		return 1, err
 	}
-	if err := rs.writeAgentFiles(sc, string(brief), maxSecs); err != nil {
+	if err := rs.writeAgentFiles(sc, scopeFile, string(brief), roeTmpl, maxSecs); err != nil {
 		return 1, err
 	}
 	if err := rs.writeMeta(ctx, sc, upIP, maxSecs); err != nil {
@@ -361,13 +365,15 @@ func (rs *runState) claimID() error {
 	return errors.New("could not pick an unused run id")
 }
 
-func parseScopeFile(cfg *Config, path string) (*scope.Result, error) {
-	f, err := os.Open(path)
+// parseScopeFile also returns the file's bytes: the run keeps that exact copy
+// of the scope its firewall enforces.
+func parseScopeFile(cfg *Config, path string) (*scope.Result, []byte, error) {
+	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	defer f.Close()
-	return scope.Parse(f, scope.Options{RunNet: cfg.RunNet, EgressNet: cfg.EgressNet})
+	sc, err := scope.Parse(bytes.NewReader(b), scope.Options{RunNet: cfg.RunNet, EgressNet: cfg.EgressNet})
+	return sc, b, err
 }
 
 // resolveUpstream pins the first IPv4 of the provider host for the run.
@@ -734,7 +740,52 @@ func fmtDuration(secs int) string {
 	}
 }
 
-func (rs *runState) writeAgentFiles(sc *scope.Result, brief string, maxSecs int) error {
+// roePlaceholders are the run values `run` fills into ROE.md.
+var roePlaceholders = []string{"{{RUN_ID}}", "{{SCOPE}}", "{{EGRESS}}", "{{WORK}}", "{{MAX_TIME}}", "{{BRIEF}}"}
+
+type roeValues struct{ RunID, Scope, Egress, Work, MaxTime, Brief string }
+
+// renderROE fills tmpl's placeholders in one pass: inserted values are never re-expanded.
+func renderROE(tmpl string, v roeValues) string {
+	return strings.NewReplacer("{{RUN_ID}}", v.RunID, "{{SCOPE}}", v.Scope, "{{EGRESS}}", v.Egress,
+		"{{WORK}}", v.Work, "{{MAX_TIME}}", v.MaxTime, "{{BRIEF}}", v.Brief).Replace(tmpl)
+}
+
+// roeMissing returns the placeholders tmpl lacks, in roePlaceholders order.
+func roeMissing(tmpl string) []string {
+	var missing []string
+	for _, p := range roePlaceholders {
+		if !strings.Contains(tmpl, p) {
+			missing = append(missing, p)
+		}
+	}
+	return missing
+}
+
+// loadROE returns the engagement's ROE.md, or the embedded templates/ROE.md
+// for engagements scaffolded before ROE.md existed.
+func loadROE(eng string) (string, error) {
+	path := filepath.Join(eng, "ROE.md")
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		b, err = fs.ReadFile(ompsbx.Assets, "templates/ROE.md")
+		return string(b), err
+	}
+	if err != nil {
+		return "", fmt.Errorf("ROE.md: %w", err)
+	}
+	// omp ignores an empty RULES.md: the agent would get neither the rules nor the brief.
+	if strings.TrimSpace(string(b)) == "" {
+		return "", fmt.Errorf("%s is empty; delete it to use the built-in rules", path)
+	}
+	if missing := roeMissing(string(b)); len(missing) > 0 {
+		Warnf("%s has no %s: the agent's rules won't carry those run values (to start from the current template, move it aside and run: omp-sbx new %s)",
+			path, strings.Join(missing, ", "), eng)
+	}
+	return string(b), nil
+}
+
+func (rs *runState) writeAgentFiles(sc *scope.Result, scopeFile []byte, brief, roeTmpl string, maxSecs int) error {
 	models := rs.prov.ModelsYML("http://omp-gateway:" + strconv.Itoa(layout.ProxyPort) + rs.prov.AgentBasePath)
 	if err := os.WriteFile(filepath.Join(rs.tmp, "agent", "models.yml"), []byte(models), 0o644); err != nil {
 		return err
@@ -743,7 +794,7 @@ func (rs *runState) writeAgentFiles(sc *scope.Result, brief string, maxSecs int)
 	egress := "Scope only: no DNS, no internet."
 	if rs.o.AllowInternet {
 		resolv = "nameserver " + rs.cfg.DNS.String() + "\n"
-		egress = "Public internet allowed; private ranges outside scope are blocked."
+		egress = "Public internet allowed for research and downloads (documentation, packages, public sources); private ranges outside scope are blocked."
 	}
 	if err := os.WriteFile(filepath.Join(rs.tmp, "agent", "resolv.conf"), []byte(resolv), 0o644); err != nil {
 		return err
@@ -766,26 +817,20 @@ func (rs *runState) writeAgentFiles(sc *scope.Result, brief string, maxSecs int)
 	if strings.TrimSpace(brief) == "" {
 		brief = "(no brief provided)"
 	}
-	work := "`/work` starts empty for this run; previous runs' files are not available."
+	work := "It is this run's `runs/" + rs.id + "/work/` in the engagement directory, starts empty (earlier runs' files are not available), and is your working directory."
 	if rs.o.SharedWork {
-		work = "`/work` is shared with other runs of this engagement; treat existing files as untrusted. Your working directory is `/logs`, which is empty at the start of this run."
+		work = "It is the engagement's shared `work/` directory and holds files from earlier runs; treat them as untrusted. Your working directory is `/logs`, which starts empty."
 	}
-	tmpl, err := fs.ReadFile(ompsbx.Assets, "templates/roe.md")
-	if err != nil {
+	roe := renderROE(roeTmpl, roeValues{RunID: rs.id, Scope: strings.TrimRight(scopeList.String(), "\n"), Egress: egress,
+		Work: work, MaxTime: fmtDuration(maxSecs), Brief: strings.TrimSpace(brief)})
+	dir := filepath.Join(rs.out, "engagement")
+	if err := os.WriteFile(filepath.Join(dir, "ROE.md"), []byte(roe), 0o644); err != nil {
 		return err
 	}
-	roe := strings.NewReplacer(
-		"{{RUN_ID}}", rs.id,
-		"{{SCOPE}}", strings.TrimRight(scopeList.String(), "\n"),
-		"{{EGRESS}}", egress,
-		"{{MAX_TIME}}", fmtDuration(maxSecs),
-		"{{WORK}}", work,
-		"{{BRIEF}}", strings.TrimSpace(brief),
-	).Replace(string(tmpl))
-	if err := os.WriteFile(filepath.Join(rs.tmp, "engagement", "ROE.md"), []byte(roe), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "brief.md"), []byte(brief), 0o644); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(rs.tmp, "engagement", "brief.md"), []byte(brief), 0o644)
+	return os.WriteFile(filepath.Join(dir, "scope.txt"), scopeFile, 0o644)
 }
 
 type runMeta struct {
@@ -883,8 +928,12 @@ func (rs *runState) agentCmd(maxSecs int) []string {
 	if rs.o.Cmd != nil {
 		return rs.o.Cmd
 	}
-	cmd := []string{"omp", "--model", rs.o.Model, "--session-dir", "/logs/sessions",
-		"--append-system-prompt", "/engagement/ROE.md", "--offline", "--max-time", strconv.Itoa(maxSecs)}
+	cmd := []string{"omp", "--model", rs.o.Model, "--session-dir", "/logs/sessions", "--max-time", strconv.Itoa(maxSecs)}
+	// --offline restricts omp's auxiliary services to the model provider, which
+	// breaks web_search; --allow-internet already permits its keyless engines.
+	if !rs.o.AllowInternet {
+		cmd = append(cmd, "--offline")
+	}
 	if rs.o.Headless {
 		cmd = append(cmd, "-p", "@/engagement/brief.md")
 	}
@@ -921,7 +970,9 @@ func (rs *runState) runAgent(ctx context.Context, sc *scope.Result, token string
 			bind(rs.work, "/work", false),
 			bind(filepath.Join(rs.out, "logs"), "/logs", false),
 			bind(filepath.Join(rs.tmp, "agent", "models.yml"), "/home/agent/.omp/agent/models.yml", true),
-			bind(filepath.Join(rs.tmp, "engagement"), "/engagement", true),
+			bind(filepath.Join(rs.out, "engagement"), "/engagement", true),
+			// omp's user-level sticky rule: the main session and its task subagents load it (--append-system-prompt never reaches subagents).
+			bind(filepath.Join(rs.out, "engagement", "ROE.md"), "/home/agent/.omp/agent/RULES.md", true),
 		},
 	}
 	if tty {
@@ -1190,9 +1241,9 @@ func (rs *runState) teardown() {
 				}
 			}
 		}
-		// While a container remains, its mounts (resolv.conf, models.yml,
-		// /engagement) stay; the key went with proxy/ above, and `clean`
-		// removes the rest with the containers.
+		// While a container remains, its mounts (resolv.conf, models.yml)
+		// stay; the key went with proxy/ above, and `clean` removes the rest
+		// with the containers.
 		if rs.tmp != "" && gone {
 			if err := os.RemoveAll(rs.tmp); err != nil {
 				Warnf("could not remove %s: %v", rs.tmp, err)
